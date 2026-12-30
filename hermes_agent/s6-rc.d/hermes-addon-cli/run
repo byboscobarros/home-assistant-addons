@@ -1,0 +1,10 @@
+#!/command/with-contenv sh
+set -eu
+
+PATH=/opt/hermes/.venv/bin:/opt/data/.local/bin:/usr/local/bin:/usr/bin:/bin
+export PATH
+
+exec /command/s6-setuidgid hermes /usr/bin/env \
+    PATH="$PATH" HOME=/opt/data TERM=xterm-256color \
+    /usr/local/bin/ttyd -i 127.0.0.1 -p 8097 -b /cli -W -O -m 1 -w /opt/data \
+    /opt/hermes/.venv/bin/python /usr/local/lib/ha-hermes/cli_launcher.py

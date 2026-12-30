@@ -1,8 +1,12 @@
 import importlib.util
 import json
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import yaml
 from dotenv import dotenv_values
@@ -11,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("configure", ROOT / "hermes_agent/configure.py")
 C = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(C)
+sys.modules["configure"] = C
+UI_SPEC = importlib.util.spec_from_file_location("config_ui", ROOT / "hermes_agent/config_ui.py")
+UI = importlib.util.module_from_spec(UI_SPEC)
+UI_SPEC.loader.exec_module(UI)
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -30,6 +38,100 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn(token, yaml.safe_dump(config))
         self.assertEqual(env["HA_MCP_TOKEN"], token)
         self.assertIn("another", config["mcp_servers"])
+
+    def test_native_homeassistant_tools_reuse_mcp_token_without_events(self):
+        token = "token-" + "x" * 50
+        config, env, _ = C.configure({"mcp_token": token}, {})
+        self.assertEqual(env["HASS_TOKEN"], token)
+        self.assertEqual(env["HASS_URL"], "http://homeassistant:8123")
+        self.assertFalse(config["platforms"]["homeassistant"]["enabled"])
+
+    def test_native_homeassistant_events_need_a_filter(self):
+        token = "token-" + "x" * 50
+        settings = C.default_ui_settings()
+        settings.update(watch_events=True)
+        with self.assertRaises(C.ConfigurationError):
+            C.configure({"mcp_token": token}, {}, settings)
+
+        settings["watch_domains"] = ["binary_sensor"]
+        config, env, _ = C.configure({"mcp_token": token}, {}, settings)
+        self.assertEqual(env["HASS_TOKEN"], token)
+        self.assertTrue(config["platforms"]["homeassistant"]["enabled"])
+        self.assertEqual(
+            config["platforms"]["homeassistant"]["extra"]["watch_domains"],
+            ["binary_sensor"],
+        )
+        with self.assertRaisesRegex(C.ConfigurationError, "mcp_token is required"):
+            C.configure({}, {}, settings)
+
+    def test_ui_settings_validate_and_store_secrets_privately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            settings = C.normalize_ui_settings({
+                "desktop_enabled": True,
+                "desktop_public_url": "http://ha.local:9120",
+                "desktop_password": "P" * 20,
+            }, C.default_ui_settings())
+            C.save_ui_settings(data, settings)
+            path = data / C.UI_SETTINGS_FILE
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(C.load_ui_settings(data, {})["desktop_password"], "P" * 20)
+
+        with self.assertRaises(C.ConfigurationError):
+            C.normalize_ui_settings({
+                "desktop_enabled": True,
+                "desktop_public_url": "http://ha.local:9120",
+            }, C.default_ui_settings())
+
+    def test_config_ui_is_ingress_only_and_does_not_return_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            C.save_ui_settings(data, C.default_ui_settings())
+            server = UI.ConfigServer(("127.0.0.1", 0), UI.ConfigHandler)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            old_data, old_proxy = UI.DATA, UI.REVERSE_PROXY_IP
+            UI.DATA = data
+            UI.REVERSE_PROXY_IP = "172.30.32.2"
+            try:
+                url = f"http://127.0.0.1:{server.server_port}/api/settings"
+                with self.assertRaises(HTTPError) as response:
+                    urlopen(url)
+                self.assertEqual(response.exception.code, 403)
+                response.exception.close()
+
+                UI.REVERSE_PROXY_IP = "127.0.0.1"
+                with urlopen(url) as response:
+                    settings = json.load(response)
+                self.assertNotIn("desktop_password", settings)
+                self.assertFalse(settings["has_desktop_password"])
+                self.assertFalse(settings["cli_enabled"])
+                with self.assertRaises(HTTPError) as response:
+                    urlopen(url.rsplit("/", 1)[0] + "/cli-enabled")
+                self.assertEqual(response.exception.code, 403)
+                response.exception.close()
+
+                request = Request(url, data=json.dumps({
+                    "desktop_enabled": True,
+                    "desktop_public_url": "http://ha.local:9120",
+                    "desktop_username": "agent-user",
+                    "desktop_password": "P" * 20,
+                    "cli_enabled": True,
+                }).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                with urlopen(request) as response:
+                    self.assertEqual(json.load(response)["restart_required"], True)
+                with urlopen(url) as response:
+                    settings = json.load(response)
+                self.assertTrue(settings["has_desktop_password"])
+                self.assertNotIn("desktop_password", settings)
+                self.assertEqual(settings["desktop_username"], "agent-user")
+                with urlopen(url.rsplit("/", 1)[0] + "/cli-enabled") as response:
+                    self.assertEqual(response.status, 204)
+            finally:
+                UI.DATA, UI.REVERSE_PROXY_IP = old_data, old_proxy
+                server.shutdown()
+                thread.join()
+                server.server_close()
 
     def test_desktop_requires_auth_and_public_url(self):
         for options in (
@@ -95,12 +197,14 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(config["terminal"]["backend"], "local")
             self.assertIn("other", config["mcp_servers"])
             self.assertEqual(dotenv_values(data / ".env")["HA_MCP_TOKEN"], "T" * 30)
+            self.assertTrue((data / C.UI_SETTINGS_FILE).is_file())
             (data / "options.json").write_text("{}")
             C.main(data)
             env = dotenv_values(data / ".env")
             self.assertEqual(env["UNRELATED"], "preserve")
             self.assertNotIn("HA_MCP_TOKEN", env)
-            self.assertNotIn("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", env)
+            self.assertEqual(env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"], "X" * 20)
+            self.assertTrue(yaml.safe_load((data / "config.yaml").read_text())["webapp"]["enabled"])
             self.assertEqual((data / ".env").stat().st_mode & 0o777, 0o600)
 
     def test_manifest(self):
@@ -109,7 +213,12 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(key, conf)
         self.assertEqual(set(conf["arch"]), {"amd64", "aarch64"})
         self.assertTrue(all(value is None for value in conf["ports"].values()))
+        self.assertFalse({"8097/tcp", "8098/tcp", "8099/tcp"} & set(conf["ports"]))
         self.assertFalse(conf["init"])
+        self.assertTrue(conf["ingress"])
+        self.assertEqual(conf["ingress_port"], 8099)
+        self.assertTrue(conf["panel_admin"])
+        self.assertNotIn("desktop_auth", conf["schema"])
         self.assertTrue(set(conf["options"]).issubset(conf["schema"]))
         C.configure(conf["options"], {})
 

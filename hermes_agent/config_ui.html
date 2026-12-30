@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hermes Agent settings</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      --surface: light-dark(#fff, #202124);
+      --border: light-dark(#d9dce1, #484b50);
+      --muted: light-dark(#5f6368, #b0b4ba);
+      --accent: light-dark(#146c5a, #7bd5bf);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: light-dark(#f5f7f8, #151618); }
+    main { width: min(760px, 100%); margin: 0 auto; padding: 28px 18px 48px; }
+    h1 { margin: 0 0 6px; font-size: 1.65rem; }
+    h2 { margin: 0 0 14px; font-size: 1.15rem; }
+    p { margin: 6px 0 16px; color: var(--muted); }
+    .card { margin: 18px 0; padding: 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+    .field { margin: 14px 0; }
+    label { display: block; margin-bottom: 5px; font-weight: 600; }
+    input, select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: inherit; font: inherit; }
+    input[type="checkbox"] { width: 18px; min-height: 18px; margin: 0 9px 0 0; vertical-align: middle; accent-color: var(--accent); }
+    .toggle { display: flex; align-items: center; margin: 8px 0; font-weight: 650; }
+    .toggle label { display: inline; margin: 0; }
+    .hint { margin: 5px 0 0; font-size: .9rem; color: var(--muted); }
+    .notice { padding: 12px 14px; border-left: 4px solid var(--accent); border-radius: 5px; background: light-dark(#eaf5f2, #253833); }
+    [hidden] { display: none !important; }
+    button { min-height: 44px; padding: 9px 18px; border: 0; border-radius: 8px; background: var(--accent); color: light-dark(#fff, #10211d); font: inherit; font-weight: 700; cursor: pointer; }
+    .button-link { display: inline-block; min-height: 44px; margin-top: 12px; padding: 9px 18px; border-radius: 8px; background: var(--accent); color: light-dark(#fff, #10211d); font-weight: 700; text-decoration: none; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #status { min-height: 1.5em; margin-left: 12px; color: var(--muted); }
+    #status.error { color: #d32f2f; }
+    @media (max-width: 520px) { main { padding: 18px 12px 32px; } .card { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Hermes Agent settings</h1>
+    <p>Configure optional integrations. Save changes, then restart the add-on to apply them.</p>
+
+    <form id="settings">
+      <section class="card">
+        <h2>Hermes Desktop</h2>
+        <div class="toggle">
+          <input id="desktop_enabled" type="checkbox">
+          <label for="desktop_enabled">Enable Hermes Desktop</label>
+        </div>
+        <div id="desktop_settings" hidden>
+          <div class="field">
+            <label for="desktop_public_url">Desktop public URL</label>
+            <input id="desktop_public_url" type="url" placeholder="https://hermes.example.com">
+            <p class="hint">Use the address the Desktop client will open, without a path prefix.</p>
+          </div>
+          <div class="field">
+            <label for="desktop_auth">Authentication method</label>
+            <select id="desktop_auth">
+              <option value="basic">Username and password (isolated LAN/VPN only)</option>
+              <option value="token">Session token</option>
+              <option value="nous">Nous Portal OAuth</option>
+              <option value="oidc">OIDC</option>
+            </select>
+          </div>
+          <div id="auth_basic" class="auth-fields">
+            <div class="field">
+              <label for="desktop_username">Username</label>
+              <input id="desktop_username" autocomplete="username">
+            </div>
+            <div class="field">
+              <label for="desktop_password">Password</label>
+              <input id="desktop_password" type="password" autocomplete="new-password">
+              <p id="desktop_password_hint" class="hint">At least 16 characters. Leave blank to keep the saved password.</p>
+            </div>
+          </div>
+          <div id="auth_token" class="auth-fields" hidden>
+            <div class="field">
+              <label for="desktop_session_token">Session token</label>
+              <input id="desktop_session_token" type="password" autocomplete="new-password">
+              <p id="desktop_session_token_hint" class="hint">At least 24 characters. Leave blank to keep the saved token.</p>
+            </div>
+          </div>
+          <div id="auth_nous" class="auth-fields" hidden>
+            <div class="field">
+              <label for="nous_oauth_client_id">Nous OAuth client ID</label>
+              <input id="nous_oauth_client_id">
+            </div>
+          </div>
+          <div id="auth_oidc" class="auth-fields" hidden>
+            <div class="field">
+              <label for="oidc_issuer">OIDC issuer URL</label>
+              <input id="oidc_issuer" type="url" placeholder="https://identity.example.com">
+            </div>
+            <div class="field">
+              <label for="oidc_client_id">OIDC client ID</label>
+              <input id="oidc_client_id">
+            </div>
+          </div>
+          <div class="field">
+            <label for="trusted_proxies">Trusted TLS proxies</label>
+            <input id="trusted_proxies" placeholder="192.168.1.10, 192.168.1.0/24">
+            <p class="hint">Comma-separated IPs/CIDRs. Do not trust the entire LAN or use /0.</p>
+          </div>
+          <div class="notice">Basic authentication is only appropriate on an isolated LAN or trusted VPN. Use HTTPS for remote access.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Native Home Assistant integration</h2>
+        <div class="toggle">
+          <input id="homeassistant_enabled" type="checkbox">
+          <label for="homeassistant_enabled">Enable Hermes' native Home Assistant tools</label>
+        </div>
+        <p class="hint">Uses the same long-lived token as MCP; enter it in the add-on Configuration tab first. The native tools can query and control Home Assistant devices independently of MCP's Assist entity exposure.</p>
+        <div id="native_url" class="field">
+          <label for="ha_url">Home Assistant base URL</label>
+          <input id="ha_url" type="url" placeholder="http://homeassistant:8123">
+        </div>
+        <div id="events_toggle" class="toggle">
+          <input id="watch_events" type="checkbox">
+          <label for="watch_events">Monitor Home Assistant state changes</label>
+        </div>
+        <div id="event_settings" hidden>
+          <p class="hint">Select at least one domain or entity. Avoid monitoring everything to limit noise and unnecessary context.</p>
+          <div class="field">
+            <label for="watch_domains">Domains to monitor</label>
+            <input id="watch_domains" placeholder="binary_sensor, alarm_control_panel">
+          </div>
+          <div class="field">
+            <label for="watch_entities">Entities to monitor</label>
+            <input id="watch_entities" placeholder="sensor.front_door_battery, light.hallway">
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Hermes CLI</h2>
+        <div class="toggle">
+          <input id="cli_enabled" type="checkbox">
+          <label for="cli_enabled">Enable Hermes CLI in the sidebar page</label>
+        </div>
+        <p class="hint">The sidebar panel itself is managed by Home Assistant and remains visible. This switch gates new interactive terminal connections; only one browser session can connect at a time. The terminal runs only Hermes CLI, which can still use its configured agent tools.</p>
+        <a id="open_cli" class="button-link" href="cli/" target="_blank" rel="noopener noreferrer" hidden>Open Hermes CLI</a>
+      </section>
+
+      <button id="save" type="submit">Save settings</button>
+      <span id="status" role="status" aria-live="polite"></span>
+    </form>
+  </main>
+  <script>
+    const form = document.querySelector("#settings");
+    const status = document.querySelector("#status");
+    const desktopEnabled = document.querySelector("#desktop_enabled");
+    const desktopSettings = document.querySelector("#desktop_settings");
+    const auth = document.querySelector("#desktop_auth");
+    const nativeEnabled = document.querySelector("#homeassistant_enabled");
+    const eventsEnabled = document.querySelector("#watch_events");
+    const eventSettings = document.querySelector("#event_settings");
+    const cliEnabled = document.querySelector("#cli_enabled");
+    const cliLink = document.querySelector("#open_cli");
+    let cliAvailable = false;
+
+    function updateVisibility() {
+      desktopSettings.hidden = !desktopEnabled.checked;
+      document.querySelectorAll(".auth-fields").forEach((section) => {
+        section.hidden = !desktopEnabled.checked || section.id !== `auth_${auth.value}`;
+      });
+      document.querySelector("#native_url").hidden = !nativeEnabled.checked;
+      document.querySelector("#events_toggle").hidden = !nativeEnabled.checked;
+      eventSettings.hidden = !nativeEnabled.checked || !eventsEnabled.checked;
+      cliLink.hidden = !cliAvailable;
+    }
+
+    function splitList(value) {
+      return value.split(",").map((item) => item.trim()).filter(Boolean);
+    }
+
+    async function loadSettings() {
+      const response = await fetch("api/settings", { cache: "no-store" });
+      const settings = await response.json();
+      if (!response.ok) throw new Error(settings.error || "Could not load settings.");
+      for (const id of ["desktop_enabled", "desktop_auth", "desktop_public_url", "desktop_username",
+        "nous_oauth_client_id", "oidc_issuer", "oidc_client_id", "trusted_proxies",
+        "homeassistant_enabled", "ha_url", "watch_events", "watch_domains", "watch_entities",
+        "cli_enabled"]) {
+        const element = document.getElementById(id);
+        const value = settings[id];
+        if (element.type === "checkbox") element.checked = Boolean(value);
+        else if (Array.isArray(value)) element.value = value.join(", ");
+        else if (value !== undefined && value !== null) element.value = value;
+      }
+      cliAvailable = Boolean(settings.cli_enabled);
+      document.querySelector("#desktop_password_hint").textContent = settings.has_desktop_password
+        ? "A password is saved. Leave blank to keep it, or enter a new one."
+        : "At least 16 characters.";
+      document.querySelector("#desktop_session_token_hint").textContent = settings.has_desktop_session_token
+        ? "A token is saved. Leave blank to keep it, or enter a new one."
+        : "At least 24 characters.";
+      updateVisibility();
+    }
+
+    desktopEnabled.addEventListener("change", updateVisibility);
+    auth.addEventListener("change", updateVisibility);
+    eventsEnabled.addEventListener("change", updateVisibility);
+    nativeEnabled.addEventListener("change", () => {
+      if (!nativeEnabled.checked) eventsEnabled.checked = false;
+      updateVisibility();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      status.className = "";
+      status.textContent = "Saving…";
+      const button = document.querySelector("#save");
+      button.disabled = true;
+      const payload = {
+        desktop_enabled: desktopEnabled.checked,
+        desktop_auth: auth.value,
+        desktop_public_url: document.querySelector("#desktop_public_url").value.trim(),
+        desktop_username: document.querySelector("#desktop_username").value.trim(),
+        desktop_password: document.querySelector("#desktop_password").value,
+        desktop_session_token: document.querySelector("#desktop_session_token").value,
+        nous_oauth_client_id: document.querySelector("#nous_oauth_client_id").value.trim(),
+        oidc_issuer: document.querySelector("#oidc_issuer").value.trim(),
+        oidc_client_id: document.querySelector("#oidc_client_id").value.trim(),
+        trusted_proxies: splitList(document.querySelector("#trusted_proxies").value),
+        homeassistant_enabled: document.querySelector("#homeassistant_enabled").checked,
+        ha_url: document.querySelector("#ha_url").value.trim(),
+        watch_events: eventsEnabled.checked,
+        watch_domains: splitList(document.querySelector("#watch_domains").value),
+        watch_entities: splitList(document.querySelector("#watch_entities").value),
+        cli_enabled: cliEnabled.checked,
+      };
+      try {
+        const response = await fetch("api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not save settings.");
+        document.querySelector("#desktop_password").value = "";
+        document.querySelector("#desktop_session_token").value = "";
+        status.textContent = "Saved. Restart to apply integration/Desktop changes; CLI access updates immediately.";
+        await loadSettings();
+      } catch (error) {
+        status.className = "error";
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    loadSettings().catch((error) => {
+      status.className = "error";
+      status.textContent = error.message;
+    });
+  </script>
+</body>
+</html>

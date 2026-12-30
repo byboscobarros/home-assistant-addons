@@ -8,7 +8,7 @@ integrations, and automation tools.
 
 | Add-on | Description |
 |---|---|
-| [Hermes Agent](./hermes_agent) | AI agent with native Home Assistant MCP integration and remote desktop connectivity. |
+| [Hermes Agent](./hermes_agent) | AI agent with Home Assistant MCP, native integration, optional sidebar CLI and remote Desktop, and an OpenAI-compatible API. |
 
 ## Installation
 

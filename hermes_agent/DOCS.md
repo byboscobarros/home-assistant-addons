@@ -1,6 +1,6 @@
 # Hermes Agent for Home Assistant
 
-Unofficial community add-on. Packages the official `nousresearch/hermes-agent:1.1.2` Docker image. Supports Home Assistant OS on amd64 and aarch64. Does not install a local LLM.
+Unofficial community add-on. Packages the official `nousresearch/hermes-agent:v1.1.2` Docker image. Supports Home Assistant OS on amd64 and aarch64. Does not install a local LLM.
 
 ## Initial setup
 
@@ -8,7 +8,7 @@ Unofficial community add-on. Packages the official `nousresearch/hermes-agent:1.
 2. Expose only the entities you want to Assist. The default endpoint is `http://homeassistant:8123/api/mcp/assist` (recent Home Assistant versions; device-control tools only). If your system does not provide the individual URL, use `http://homeassistant:8123/api/mcp` and limit the toolsets in the integration configuration. If Core requires HTTPS, provide a valid HTTPS URL that your container can resolve.
 3. Create a long-lived access token under Profile > Security in Home Assistant, ideally for a dedicated user with the minimum required permissions. Paste it into `mcp_token`. The add-on prepares the MCP configuration, but cannot create the integration or issue the credential for you.
 4. Configure a provider/model in Hermes Desktop after enabling access, or fill in the model options below.
-5. Save, install/start, or restart. Check the logs and run a test such as "List the entities available in Home Assistant". If the token is missing, only MCP remains disabled. Hermes attempts to connect to MCP at runtime.
+5. Save, install/start, or restart. Check the logs and run a test such as "List the entities available in Home Assistant". If the token is missing, MCP and the native integration remain inactive. Hermes attempts to connect to MCP at runtime.
 
 ## Options
 
@@ -16,39 +16,46 @@ Unofficial community add-on. Packages the official `nousresearch/hermes-agent:1.
 |---|---|
 | mcp_enabled | Enables MCP when a token is available. |
 | mcp_url | Full URL of the MCP endpoint (Streamable HTTP). |
-| mcp_token | Home Assistant long-lived access token. |
-| desktop_enabled | Enables the Webapp used by the Hermes Desktop client. |
-| desktop_auth | basic, token, nous, or oidc. |
-| desktop_public_url | The actual URL used by Desktop, including the port if it is non-default; no path prefix. |
-| desktop_username / desktop_password | Basic login; password must be at least 16 characters. Isolated LAN/VPN only. |
-| desktop_session_token | Token for token mode; at least 24 characters (64 hex characters recommended). |
-| nous_oauth_client_id | Nous Portal Client ID previously registered for the actual public URL. |
-| oidc_issuer / oidc_client_id | Your own HTTPS OIDC IdP (public PKCE client, callback `<URL>/auth/callback`). |
-| trusted_proxies | List of trusted IPs/CIDRs that terminate TLS, not the entire LAN. |
+| mcp_token | Home Assistant long-lived access token. Also used by the native Hermes integration unless it is disabled in **Open Web UI**. |
 | api_enabled / api_key | Enables the optional API with a key of at least 24 characters. |
 | model_provider / model_name | Optional: openrouter, anthropic, gemini, openai-api, or custom + model ID. |
 | model_base_url | Required for custom; for example, an OpenAI-compatible endpoint with /v1. |
 | model_api_key | Key for the selected provider (for a local custom endpoint without authentication, use a test value such as local-no-auth); stored in the persistent .env file. |
 
+Desktop authentication and the native Home Assistant integration are configured through the add-on's **Open Web UI** button. Desktop authentication fields appear only after enabling Hermes Desktop. The standard Configuration tab retains the MCP, API, and model options.
+
 If you prefer to configure the provider in Desktop, leave all model options blank/absent. Model options that are set override these fields on restart. A provider key already saved in Hermes is preserved when the field is absent; to revoke/clear it, use Hermes provider management and the provider dashboard. Never share backups or secrets. The options.json file and .env are stored in the add-on's private volume — password fields hide the value in the UI, but do not encrypt it at rest. Hermes itself can access this data.
+
+## Hermes CLI in the sidebar
+
+The add-on's **Hermes Agent** sidebar panel is managed by Home Assistant, remains visible to administrators, and is administrator-only. In **Open Web UI**, enable **Hermes CLI** and save; an **Open Hermes CLI** link then opens Hermes' interactive `--tui` terminal in a new tab. Only one browser session can connect at a time. Disabling the option blocks new terminal connections; restart the add-on to stop an already running CLI process.
+
+The terminal starts only the Hermes CLI, not a general shell. The CLI can still use Hermes' configured agent tools, including its terminal tool. Access is routed through Home Assistant ingress; the terminal service itself listens only on loopback and is not published as a host port.
+
+## Native Hermes Home Assistant integration
+
+The add-on configures Hermes' official [`homeassistant` catalog plugin](https://hermesagent.com/docs/user-guide/messaging/homeassistant) in addition to MCP. When `mcp_token` is configured and the integration is enabled, it sets that token as `HASS_TOKEN` and uses the Home Assistant base URL from **Open Web UI**. Hermes installs the plugin on startup when needed and enables its native device tools, including entity lookup, state lookup, service discovery, and service calls.
+
+The native tools use Home Assistant's REST API and are not limited to the entities exposed to Assist through the MCP `/api/mcp/assist` endpoint. They can query and control devices permitted to the token's Home Assistant user. Review the token's permissions and avoid exposing sensitive devices.
+
+Automatic state-change monitoring is off by default. To enable it later, open **Open Web UI**, turn on **Monitor Home Assistant state changes**, and specify at least one domain or entity. Hermes will then receive matching changes through its gateway. Monitoring all state changes is not enabled by this add-on.
 
 ## Hermes Desktop (isolated LAN or VPN)
 
-In the add-on's Configuration tab:
+Open the add-on's **Open Web UI** page and enable Hermes Desktop. Authentication settings appear only while it is enabled. For an isolated LAN or VPN, use:
 
-- desktop_enabled: true
-- desktop_auth: basic
-- desktop_public_url: http://HOME_ASSISTANT_IP:9120
-- desktop_username: hermes
-- desktop_password: long, unique password, at least 16 characters.
+- Authentication: username and password (basic)
+- Desktop public URL: `http://HOME_ASSISTANT_IP:9120`
+- Username: `hermes`
+- Password: long, unique password, at least 16 characters
 
-In the **Network** section, set the host port to 9120/tcp (disabled by default). If you choose a different port, use the actual public port in the URL. Save and restart.
+In the **Network** section, set the host port to 9120/tcp (disabled by default). If you choose a different port, use the actual public port in the URL. Save in Open Web UI and restart the add-on.
 
 In an up-to-date Hermes Desktop client, open Settings > Machines > Add machine / Remote machine, enter the URL, and authenticate.
 
 **HTTP without TLS does not protect credentials in transit.** Use this mode only on an isolated network or trusted VPN. Do not forward the router port. Using HTTPS internally is also recommended.
 
-Token mode: generate a strong secret (for example, `openssl rand -hex 32`), choose token, and fill in desktop_session_token. On Linux, launch Desktop with:
+Token mode: generate a strong secret (for example, `openssl rand -hex 32`) and enter it in the Session token field. On Linux, launch Desktop with:
 ```sh
 HERMES_DESKTOP_REMOTE_URL=https://hermes.your-domain.example \
 HERMES_DESKTOP_REMOTE_TOKEN='YOUR_TOKEN' hermes-desktop
@@ -82,7 +89,7 @@ Do not reuse the Desktop password or Home Assistant token as the API key.
 
 ## Persistence and security
 
-The Supervisor's private data directory is mounted at /opt/data, the location expected by the official image. Sessions, memory, .env, models, and settings are persisted and included in add-on backups. On each startup, only fields managed by the options are updated; other MCP entries are preserved. We do not mount the Docker socket or enable privileged mode, host access, or host_network.
+The Supervisor's private data directory is mounted at /opt/data, the location expected by the official image. Sessions, memory, .env, models, and settings are persisted and included in add-on backups. Desktop and CLI settings from Open Web UI are stored in a private file in this volume. On each startup, only fields managed by the add-on are updated; other MCP entries are preserved. The configuration UI accepts connections only from the Home Assistant ingress proxy. The CLI terminal is available only through the ingress proxy and is not published as a host port. We do not mount the Docker socket or enable privileged mode, host access, or host_network.
 
 MCP grants the agent the permissions associated with the token. The /api/mcp/assist endpoint restricts access to exposed devices, but allows actions; if you need read-only access, configure the main HA endpoint in read-only mode. Avoid exposing locks, gates, and other sensitive devices. Hermes can use terminal tools inside the container, and data sent to the LLM provider may leave your local network.
 
@@ -91,6 +98,9 @@ MCP grants the agent the permissions associated with the token. The /api/mcp/ass
 - MCP 401: check the token and permissions; 404: confirm the URL and that MCP Server is enabled. Use the main URL in versions without /assist.
 - Desktop cannot connect: check desktop_enabled, the public URL, port mapping, client version, logs, authentication, and certificate/proxy.
 - Webapp 403: check the public URL and trusted_proxies; do not disable origin validation.
+- Configuration page unavailable: open the add-on through Home Assistant's **Open Web UI** button; the page is available through ingress and is not published as a host port.
+- Hermes CLI unavailable: enable **Hermes CLI** in **Open Web UI** and reload the page; the add-on logs show terminal service startup errors.
+- Native Home Assistant tools missing: configure `mcp_token`, ensure the native integration is enabled in **Open Web UI**, and check the add-on logs for plugin installation or connection errors.
 - No model: configure the provider/model and credentials through Desktop or the add-on options.
 - Build failure: confirm that the official 1.1.2 image is available for your architecture. The image is large and may require several GB of disk space.
 - No port access: the option enables the internal service, but you must also publish the port in the Network section.
@@ -103,5 +113,7 @@ MCP grants the agent the permissions associated with the token. The /api/mcp/ass
 - https://hermesagent.com/docs/user-guide/features/webapp-auth
 - https://hermesagent.com/docs/reference/environment-variables
 - https://hermesagent.com/docs/user-guide/features/api-server
+- https://hermesagent.com/docs/user-guide/messaging/homeassistant
 - https://www.home-assistant.io/integrations/mcp_server/
+- https://github.com/tsl0922/ttyd
 - https://contributors.home-assistant.io/apps/reference/configuration/

@@ -1,0 +1,13 @@
+#!/command/with-contenv sh
+set -eu
+
+PATH=/opt/hermes/.venv/bin:/opt/data/.local/bin:/usr/local/bin:/usr/bin:/bin
+export PATH
+
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    exec /command/s6-setuidgid hermes /usr/bin/env PATH="$PATH" \
+        /opt/hermes/.venv/bin/python /usr/local/lib/ha-hermes/config_ui.py
+fi
+
+exec /usr/bin/env PATH="$PATH" /opt/hermes/.venv/bin/python \
+    /usr/local/lib/ha-hermes/config_ui.py

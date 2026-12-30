@@ -2,6 +2,7 @@
 import ipaddress
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +19,8 @@ MODEL_KEYS = {
     "openai-api": "OPENAI_API_KEY",
     "custom": "HA_HERMES_CUSTOM_API_KEY",
 }
+UI_SETTINGS_FILE = "hermes-ui-settings.json"
+DEFAULT_HA_URL = "http://homeassistant:8123"
 
 
 class ConfigurationError(ValueError):
@@ -42,6 +45,150 @@ def require_secret(value, key, length=24):
     if not isinstance(value, str) or len(value) < length or any(c in value for c in "\r\n\0"):
         raise ConfigurationError(f"{key}: provide a secret with at least {length} characters.")
     return value
+
+
+def default_ui_settings(options=None):
+    options = options or {}
+    mcp_url = opt(options, "mcp_url", "http://homeassistant:8123/api/mcp/assist")
+    try:
+        parsed = urlsplit(mcp_url)
+        ha_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.hostname else DEFAULT_HA_URL
+    except (TypeError, ValueError):
+        ha_url = DEFAULT_HA_URL
+    return {
+        "cli_enabled": False,
+        "desktop_enabled": False,
+        "desktop_auth": "basic",
+        "desktop_public_url": "",
+        "desktop_username": "hermes",
+        "desktop_password": "",
+        "desktop_session_token": "",
+        "nous_oauth_client_id": "",
+        "oidc_issuer": "",
+        "oidc_client_id": "",
+        "trusted_proxies": [],
+        "homeassistant_enabled": True,
+        "ha_url": ha_url,
+        "watch_events": False,
+        "watch_domains": [],
+        "watch_entities": [],
+    }
+
+
+def load_ui_settings(data, options):
+    path = data / UI_SETTINGS_FILE
+    if path.is_file():
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ConfigurationError(f"{UI_SETTINGS_FILE} must be a JSON object.")
+    else:
+        settings = {
+            key: value for key, value in options.items()
+            if key in default_ui_settings(options)
+        }
+    return {**default_ui_settings(options), **settings}
+
+
+def normalize_ui_settings(payload, current):
+    allowed = set(default_ui_settings())
+    if set(payload) - allowed:
+        raise ConfigurationError("Unknown configuration option.")
+
+    settings = {**default_ui_settings(), **current}
+    for key in ("cli_enabled", "desktop_enabled", "homeassistant_enabled", "watch_events"):
+        if key in payload:
+            if not isinstance(payload[key], bool):
+                raise ConfigurationError(f"{key} must be true or false.")
+            settings[key] = payload[key]
+
+    string_keys = (
+        "desktop_auth", "desktop_public_url", "desktop_username",
+        "nous_oauth_client_id", "oidc_issuer", "oidc_client_id", "ha_url",
+    )
+    for key in string_keys:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or len(value) > 2048 or any(c in value for c in "\r\n\0"):
+                raise ConfigurationError(f"Invalid {key}.")
+            settings[key] = value.strip()
+
+    for key in ("desktop_password", "desktop_session_token"):
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or any(c in value for c in "\r\n\0"):
+                raise ConfigurationError(f"Invalid {key}.")
+            if value:
+                settings[key] = value
+
+    list_keys = ("trusted_proxies", "watch_domains", "watch_entities")
+    for key in list_keys:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, list) or len(value) > 128 or any(
+                not isinstance(item, str) or len(item) > 255 or any(c in item for c in "\r\n\0")
+                for item in value
+            ):
+                raise ConfigurationError(f"Invalid {key}.")
+            settings[key] = [item.strip() for item in value if item.strip()]
+
+    if settings["desktop_auth"] not in ("basic", "token", "nous", "oidc"):
+        raise ConfigurationError("Invalid desktop_auth.")
+    settings["trusted_proxies"] = validate_proxies(settings["trusted_proxies"])
+    settings["ha_url"] = validate_url(settings["ha_url"], "ha_url", root=True)
+
+    if settings["watch_events"]:
+        domains = settings["watch_domains"]
+        entities = settings["watch_entities"]
+        if not settings["homeassistant_enabled"]:
+            raise ConfigurationError("Enable the native Home Assistant integration before watching events.")
+        if not domains and not entities:
+            raise ConfigurationError("Choose at least one Home Assistant domain or entity to monitor.")
+        if any(not re.fullmatch(r"[a-z0-9_]+", item) for item in domains):
+            raise ConfigurationError("Use valid Home Assistant domains in watch_domains.")
+        if any(not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z0-9_]+", item) for item in entities):
+            raise ConfigurationError("Use valid entity IDs in watch_entities.")
+
+    if settings["desktop_enabled"]:
+        mode = settings["desktop_auth"]
+        settings["desktop_public_url"] = validate_url(
+            settings["desktop_public_url"], "desktop_public_url",
+            https=mode in ("nous", "oidc"), root=True,
+        )
+        if mode == "basic":
+            username = settings["desktop_username"]
+            if not username or any(c in username for c in "\r\n\0"):
+                raise ConfigurationError("Invalid desktop_username.")
+            require_secret(settings["desktop_password"], "desktop_password", 16)
+        elif mode == "token":
+            require_secret(settings["desktop_session_token"], "desktop_session_token")
+        elif mode == "nous" and not settings["nous_oauth_client_id"]:
+            raise ConfigurationError("nous_oauth_client_id is required for nous mode.")
+        elif mode == "oidc":
+            validate_url(settings["oidc_issuer"], "oidc_issuer", https=True)
+            if not settings["oidc_client_id"]:
+                raise ConfigurationError("oidc_client_id is required.")
+
+    if settings["desktop_auth"] != "basic":
+        settings["desktop_password"] = ""
+    if settings["desktop_auth"] != "token":
+        settings["desktop_session_token"] = ""
+    return settings
+
+
+def save_ui_settings(data, settings):
+    path = data / UI_SETTINGS_FILE
+    fd, temp = tempfile.mkstemp(prefix=".ha-hermes-ui-", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(settings, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
 
 
 def validate_url(value, key, https=False, root=False):
@@ -75,10 +222,11 @@ def validate_proxies(values):
     return result
 
 
-def configure(options, config):
+def configure(options, config, ui_settings=None):
     """Return modified YAML, env changes and safe status messages."""
     env = {}
     messages = []
+    ui_settings = ui_settings or options
     # This single entry is owned by the add-on; other MCP servers survive.
     mcp_url = validate_url(opt(options, "mcp_url", "http://homeassistant:8123/api/mcp/assist"), "mcp_url")
     mcp_token = opt(options, "mcp_token")
@@ -93,9 +241,41 @@ def configure(options, config):
     messages.append("Home Assistant MCP: configured." if enabled else
                     "Home Assistant MCP: inactive (enable it and provide a token).")
 
-    desktop = bool(opt(options, "desktop_enabled", False))
-    mode = opt(options, "desktop_auth", "basic")
-    public = opt(options, "desktop_public_url")
+    native_ha = bool(opt(ui_settings, "homeassistant_enabled", True))
+    ha_url = validate_url(
+        opt(ui_settings, "ha_url", default_ui_settings(options)["ha_url"]),
+        "ha_url", root=True,
+    )
+    env["HASS_TOKEN"] = require_secret(mcp_token, "mcp_token", 16) if native_ha and mcp_token else None
+    env["HASS_URL"] = ha_url if native_ha and mcp_token else None
+    watch_events = bool(opt(ui_settings, "watch_events", False) and native_ha)
+    if watch_events and not mcp_token:
+        raise ConfigurationError("mcp_token is required to monitor Home Assistant events.")
+    ha_platform = obj(obj(config, "platforms"), "homeassistant")
+    ha_platform["enabled"] = watch_events
+    if watch_events:
+        domains = opt(ui_settings, "watch_domains", [])
+        entities = opt(ui_settings, "watch_entities", [])
+        if not domains and not entities:
+            raise ConfigurationError("Choose at least one Home Assistant domain or entity to monitor.")
+        if any(not re.fullmatch(r"[a-z0-9_]+", item) for item in domains):
+            raise ConfigurationError("Use valid Home Assistant domains in watch_domains.")
+        if any(not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z0-9_]+", item) for item in entities):
+            raise ConfigurationError("Use valid entity IDs in watch_entities.")
+        extra = obj(ha_platform, "extra")
+        extra["url"] = ha_url
+        extra["watch_domains"] = domains
+        extra["watch_entities"] = entities
+    if native_ha and mcp_token:
+        messages.append("Hermes native Home Assistant tools: configured.")
+    elif native_ha:
+        messages.append("Hermes native Home Assistant tools: waiting for mcp_token.")
+    else:
+        messages.append("Hermes native Home Assistant tools: disabled.")
+
+    desktop = bool(opt(ui_settings, "desktop_enabled", False))
+    mode = opt(ui_settings, "desktop_auth", "basic")
+    public = opt(ui_settings, "desktop_public_url")
     # Clear add-on-managed auth secrets when switching modes.
     for name in ("HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
                  "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
@@ -111,29 +291,29 @@ def configure(options, config):
             raise ConfigurationError("desktop_public_url is required when Desktop is enabled.")
         public = validate_url(public, "desktop_public_url", https=mode in ("nous", "oidc"), root=True)
         if mode == "basic":
-            username = opt(options, "desktop_username", "hermes")
+            username = opt(ui_settings, "desktop_username", "hermes")
             if not username or any(c in username for c in "\r\n\0"):
                 raise ConfigurationError("Invalid desktop_username.")
             env["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] = username
-            env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"] = require_secret(opt(options, "desktop_password"), "desktop_password", 16)
+            env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"] = require_secret(opt(ui_settings, "desktop_password"), "desktop_password", 16)
             messages.append("Basic auth: isolated LAN/VPN only; never expose it to the internet.")
         elif mode == "token":
-            env["HERMES_DASHBOARD_SESSION_TOKEN"] = require_secret(opt(options, "desktop_session_token"), "desktop_session_token")
+            env["HERMES_DASHBOARD_SESSION_TOKEN"] = require_secret(opt(ui_settings, "desktop_session_token"), "desktop_session_token")
         elif mode == "nous":
-            client = opt(options, "nous_oauth_client_id")
+            client = opt(ui_settings, "nous_oauth_client_id")
             if not client:
                 raise ConfigurationError("nous_oauth_client_id is required for nous mode.")
             env["HERMES_DASHBOARD_OAUTH_CLIENT_ID"] = client
         else:
-            env["HERMES_DASHBOARD_OIDC_ISSUER"] = validate_url(opt(options, "oidc_issuer"), "oidc_issuer", https=True)
-            client = opt(options, "oidc_client_id")
+            env["HERMES_DASHBOARD_OIDC_ISSUER"] = validate_url(opt(ui_settings, "oidc_issuer"), "oidc_issuer", https=True)
+            client = opt(ui_settings, "oidc_client_id")
             if not client:
                 raise ConfigurationError("oidc_client_id is required.")
             env["HERMES_DASHBOARD_OIDC_CLIENT_ID"] = client
 
     obj(config, "webapp").update(enabled=desktop, host="0.0.0.0" if desktop else "127.0.0.1",
                                   port=9120, public_url=public if desktop else "", isolate_listener=False)
-    obj(config, "dashboard")["trusted_proxies"] = validate_proxies(opt(options, "trusted_proxies", []))
+    obj(config, "dashboard")["trusted_proxies"] = validate_proxies(opt(ui_settings, "trusted_proxies", []))
     messages.append("Desktop: internal port 9120 enabled." if desktop else "Desktop: disabled.")
 
     api = bool(opt(options, "api_enabled", False))
@@ -216,7 +396,11 @@ def main(data=DATA):
         config = {}
     if not isinstance(config, dict):
         raise ConfigurationError("config.yaml must be a YAML object.")
-    config, env, messages = configure(options, config)
+    ui_settings_path = data / UI_SETTINGS_FILE
+    ui_settings = load_ui_settings(data, options)
+    if not ui_settings_path.exists():
+        save_ui_settings(data, ui_settings)
+    config, env, messages = configure(options, config, ui_settings)
     apply_env(data / ".env", env)
     atomic_yaml(path, config)
     for message in messages:

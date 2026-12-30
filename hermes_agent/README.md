@@ -1,5 +1,5 @@
 # Hermes Agent
 
-Hermes Agent by Nous Research, with native Home Assistant MCP preconfigured, persistent storage, and optional access through Hermes Desktop (Webapp, port 9120) and an OpenAI-compatible API (port 8642).
+Hermes Agent by Nous Research, with Home Assistant MCP and native device tools, persistent storage, conditional Desktop settings, an optional browser CLI, and an OpenAI-compatible API.
 
-See the documentation for installation, providing credentials, and configuring ports. No ports are published by default.
+See the documentation for installation, credentials, the native Home Assistant integration, and network setup. No host ports are published by default; the configuration page is available through Home Assistant ingress.
