@@ -1,0 +1,46 @@
+configuration:
+  mcp_enabled:
+    name: Enable MCP
+    description: Make Home Assistant's native tools available to Hermes.
+  mcp_url:
+    name: MCP URL
+  mcp_token:
+    name: Home Assistant token
+    description: Long-lived access token for a dedicated user.
+  desktop_enabled:
+    name: Enable Hermes Desktop
+  desktop_auth:
+    name: Desktop authentication
+    description: Basic authentication for isolated LAN/VPN only. Prefer OAuth/OIDC with HTTPS.
+  desktop_public_url:
+    name: Desktop public URL
+  desktop_username:
+    name: Desktop username
+  desktop_password:
+    name: Desktop password
+  desktop_session_token:
+    name: Desktop session token
+  nous_oauth_client_id:
+    name: Nous OAuth client ID
+  oidc_issuer:
+    name: OIDC issuer
+  oidc_client_id:
+    name: OIDC client ID
+  trusted_proxies:
+    name: Trusted proxies
+    description: Specific IPs or CIDRs of the TLS proxy.
+  api_enabled:
+    name: Enable OpenAI API
+  api_key:
+    name: API access key
+  model_provider:
+    name: Model provider
+  model_name:
+    name: Model ID
+  model_base_url:
+    name: Provider base URL
+  model_api_key:
+    name: Provider key
+network:
+  9120/tcp: Hermes Desktop / Webapp
+  8642/tcp: OpenAI-compatible API
