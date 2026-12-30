@@ -1,6 +1,6 @@
 name: Hermes Agent
 description: Hermes Agent with native Home Assistant MCP and optional remote access.
-version: "1.0.0"
+version: "1.0.1"
 slug: hermes_agent
 arch:
   - amd64
