@@ -8,7 +8,7 @@ Unofficial community add-on. Packages the official `nousresearch/hermes-agent:v1
 2. Expose only the entities you want to Assist. The default endpoint is `http://homeassistant:8123/api/mcp/assist` (recent Home Assistant versions; device-control tools only). If your system does not provide the individual URL, use `http://homeassistant:8123/api/mcp` and limit the toolsets in the integration configuration. If Core requires HTTPS, provide a valid HTTPS URL that your container can resolve.
 3. Create a long-lived access token under Profile > Security in Home Assistant, ideally for a dedicated user with the minimum required permissions. Paste it into `mcp_token`. The add-on prepares the MCP configuration, but cannot create the integration or issue the credential for you.
 4. Configure a provider/model in Hermes Desktop after enabling access, or fill in the model options below.
-5. Save, install/start, or restart. Check the logs and run a test such as "List the entities available in Home Assistant". If the token is missing, MCP and the native integration remain inactive. Hermes attempts to connect to MCP at runtime.
+5. Save, install/start, or restart. Check the logs and run a test such as "List the entities available in Home Assistant". Without `mcp_token`, MCP remains inactive; the native integration uses the Supervisor token independently. Hermes attempts to connect to MCP at runtime.
 
 ## Options
 
@@ -16,7 +16,7 @@ Unofficial community add-on. Packages the official `nousresearch/hermes-agent:v1
 |---|---|
 | mcp_enabled | Enables MCP when a token is available. |
 | mcp_url | Full URL of the MCP endpoint (Streamable HTTP). |
-| mcp_token | Home Assistant long-lived access token. Also used by the native Hermes integration unless it is disabled in **Open Web UI**. |
+| mcp_token | Home Assistant long-lived access token for MCP. |
 | api_enabled / api_key | Enables the optional API with a key of at least 24 characters. |
 | model_provider / model_name | Optional: openrouter, anthropic, gemini, openai-api, or custom + model ID. |
 | model_base_url | Required for custom; for example, an OpenAI-compatible endpoint with /v1. |
@@ -34,11 +34,11 @@ The terminal starts only the Hermes CLI, not a general shell. The CLI can still 
 
 ## Native Hermes Home Assistant integration
 
-The add-on configures Hermes' official [`homeassistant` catalog plugin](https://hermesagent.com/docs/user-guide/messaging/homeassistant) in addition to MCP. When `mcp_token` is configured and the integration is enabled, it sets that token as `HASS_TOKEN` and uses the Home Assistant base URL from **Open Web UI**. Hermes installs the plugin on startup when needed and enables its native device tools, including entity lookup, state lookup, service discovery, and service calls.
+The add-on configures Hermes' official [`homeassistant` catalog plugin](https://hermesagent.com/docs/user-guide/messaging/homeassistant) in addition to MCP. When enabled in **Open Web UI**, it automatically connects through the Supervisor's Home Assistant proxy using the Supervisor token; no Home Assistant URL or separate token is needed. Hermes installs the plugin on startup when needed and enables its native device tools, including entity lookup, state lookup, service discovery, and service calls.
 
-The native tools use Home Assistant's REST API and are not limited to the entities exposed to Assist through the MCP `/api/mcp/assist` endpoint. They can query and control devices permitted to the token's Home Assistant user. Review the token's permissions and avoid exposing sensitive devices.
+**The Supervisor token grants administrator access to Home Assistant**, including capabilities beyond device control. The native tools are not limited to entities exposed to Assist through MCP. Disable the native integration if this access is not appropriate; the Supervisor token is available to the add-on while `homeassistant_api` is enabled. Protect the add-on and its backups as administrator credentials.
 
-Automatic state-change monitoring is off by default. To enable it later, open **Open Web UI**, turn on **Monitor Home Assistant state changes**, and specify at least one domain or entity. Hermes will then receive matching changes through its gateway. Monitoring all state changes is not enabled by this add-on.
+Automatic state-change monitoring is off by default. To enable it, open **Open Web UI**, turn on **Monitor Home Assistant state changes**, and select one or more discovered domains. Hermes receives matching changes through its gateway after restart. Domain selections filter events only; they do not restrict native tools. Existing individual entity filters are preserved and can be removed in the UI.
 
 ## Hermes Desktop (isolated LAN or VPN)
 
@@ -100,7 +100,7 @@ MCP grants the agent the permissions associated with the token. The /api/mcp/ass
 - Webapp 403: check the public URL and trusted_proxies; do not disable origin validation.
 - Configuration page unavailable: open the add-on through Home Assistant's **Open Web UI** button; the page is available through ingress and is not published as a host port.
 - Hermes CLI unavailable: enable **Hermes CLI** in **Open Web UI** and reload the page; the add-on logs show terminal service startup errors.
-- Native Home Assistant tools missing: configure `mcp_token`, ensure the native integration is enabled in **Open Web UI**, and check the add-on logs for plugin installation or connection errors.
+- Native Home Assistant tools or domains missing: ensure the native integration is enabled in **Open Web UI**, and check the add-on logs for Supervisor, plugin installation, or connection errors.
 - No model: configure the provider/model and credentials through Desktop or the add-on options.
 - Build failure: confirm that the official 1.1.2 image is available for your architecture. The image is large and may require several GB of disk space.
 - No port access: the option enables the internal service, but you must also publish the port in the Network section.

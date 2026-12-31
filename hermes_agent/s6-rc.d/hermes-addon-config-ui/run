@@ -5,6 +5,13 @@ PATH=/opt/hermes/.venv/bin:/opt/data/.local/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
 
 if [ "$(/usr/bin/id -u)" = 0 ]; then
+    settings=/opt/data/hermes-ui-settings.json
+    if [ -L "$settings" ] || [ ! -f "$settings" ]; then
+        echo "[ha-hermes] Invalid settings file: $settings" >&2
+        exit 1
+    fi
+    chown hermes:hermes "$settings"
+    chmod 600 "$settings"
     exec /command/s6-setuidgid hermes /usr/bin/env PATH="$PATH" \
         /opt/hermes/.venv/bin/python /usr/local/lib/ha-hermes/config_ui.py
 fi

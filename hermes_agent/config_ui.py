@@ -2,8 +2,11 @@
 """Serve add-on settings behind the ingress-only reverse proxy."""
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 
 from configure import (
@@ -17,6 +20,32 @@ DATA = Path("/opt/data")
 HTML = Path(__file__).with_name("config_ui.html")
 REVERSE_PROXY_IP = "127.0.0.1"
 PORT = 8098
+SUPERVISOR_STATES_URL = "http://supervisor/core/api/states"
+
+
+def homeassistant_domains():
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        raise ConfigurationError("Supervisor token is unavailable.")
+    request = Request(SUPERVISOR_STATES_URL, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urlopen(request, timeout=10) as response:
+            states = json.load(response)
+    except HTTPError as exc:
+        raise ConfigurationError(f"Home Assistant returned HTTP {exc.code} while loading domains.") from exc
+    except (URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigurationError("Could not load domains from Home Assistant.") from exc
+    if not isinstance(states, list):
+        raise ConfigurationError("Home Assistant returned an invalid state list.")
+    domains = set()
+    for state in states:
+        if not isinstance(state, dict) or not isinstance(state.get("entity_id"), str):
+            raise ConfigurationError("Home Assistant returned an invalid entity.")
+        domain, separator, entity = state["entity_id"].partition(".")
+        if not separator or not re.fullmatch(r"[a-z0-9_]+", domain) or not entity:
+            raise ConfigurationError("Home Assistant returned an invalid entity ID.")
+        domains.add(domain)
+    return sorted(domains)
 
 
 class ConfigHandler(BaseHTTPRequestHandler):
@@ -60,6 +89,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self._send(204, "text/plain; charset=utf-8", b"")
             else:
                 self._send(403, "text/plain; charset=utf-8", "CLI access is disabled.")
+        elif path == "/api/domains":
+            try:
+                self._json(200, {"domains": homeassistant_domains()})
+            except ConfigurationError as exc:
+                self._json(502, {"error": str(exc)})
         else:
             self._send(404, "text/plain; charset=utf-8", "Not found")
 

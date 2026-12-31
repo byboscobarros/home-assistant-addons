@@ -27,6 +27,9 @@
     .toggle { display: flex; align-items: center; margin: 8px 0; font-weight: 650; }
     .toggle label { display: inline; margin: 0; }
     .hint { margin: 5px 0 0; font-size: .9rem; color: var(--muted); }
+    .domain-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 12px 0; }
+    .domain-list label { display: flex; align-items: center; margin: 0; font-weight: 400; overflow-wrap: anywhere; }
+    .domain-list input { flex: none; }
     .notice { padding: 12px 14px; border-left: 4px solid var(--accent); border-radius: 5px; background: light-dark(#eaf5f2, #253833); }
     [hidden] { display: none !important; }
     button { min-height: 44px; padding: 9px 18px; border: 0; border-radius: 8px; background: var(--accent); color: light-dark(#fff, #10211d); font: inherit; font-weight: 700; cursor: pointer; }
@@ -113,24 +116,19 @@
           <input id="homeassistant_enabled" type="checkbox">
           <label for="homeassistant_enabled">Enable Hermes' native Home Assistant tools</label>
         </div>
-        <p class="hint">Uses the same long-lived token as MCP; enter it in the add-on Configuration tab first. The native tools can query and control Home Assistant devices independently of MCP's Assist entity exposure.</p>
-        <div id="native_url" class="field">
-          <label for="ha_url">Home Assistant base URL</label>
-          <input id="ha_url" type="url" placeholder="http://homeassistant:8123">
-        </div>
+        <p class="hint">Connects automatically using the Supervisor token, which has administrator access. Native tools can query and control Home Assistant independently of MCP's Assist entity exposure.</p>
         <div id="events_toggle" class="toggle">
           <input id="watch_events" type="checkbox">
           <label for="watch_events">Monitor Home Assistant state changes</label>
         </div>
         <div id="event_settings" hidden>
-          <p class="hint">Select at least one domain or entity. Avoid monitoring everything to limit noise and unnecessary context.</p>
-          <div class="field">
-            <label for="watch_domains">Domains to monitor</label>
-            <input id="watch_domains" placeholder="binary_sensor, alarm_control_panel">
-          </div>
-          <div class="field">
-            <label for="watch_entities">Entities to monitor</label>
-            <input id="watch_entities" placeholder="sensor.front_door_battery, light.hallway">
+          <p class="hint">Choose domains for state-change events. These filters do not restrict what native tools can access.</p>
+          <div id="watch_domains" class="domain-list" role="group" aria-label="Domains to monitor"></div>
+          <p id="domain_status" class="hint" role="status"></p>
+          <button id="reload_domains" type="button">Refresh domains</button>
+          <div id="legacy_entities" hidden>
+            <p class="hint">Previously configured individual entities are still monitored: <span id="legacy_entity_list"></span>.</p>
+            <button id="clear_entities" type="button">Remove individual entity filters</button>
           </div>
         </div>
       </section>
@@ -145,7 +143,7 @@
         <a id="open_cli" class="button-link" href="cli/" target="_blank" rel="noopener noreferrer" hidden>Open Hermes CLI</a>
       </section>
 
-      <button id="save" type="submit">Save settings</button>
+      <button id="save" type="submit" disabled>Save settings</button>
       <span id="status" role="status" aria-live="polite"></span>
     </form>
   </main>
@@ -161,13 +159,15 @@
     const cliEnabled = document.querySelector("#cli_enabled");
     const cliLink = document.querySelector("#open_cli");
     let cliAvailable = false;
+    let selectedDomains = new Set();
+    let legacyEntities = [];
+    let domainsLoaded = false;
 
     function updateVisibility() {
       desktopSettings.hidden = !desktopEnabled.checked;
       document.querySelectorAll(".auth-fields").forEach((section) => {
         section.hidden = !desktopEnabled.checked || section.id !== `auth_${auth.value}`;
       });
-      document.querySelector("#native_url").hidden = !nativeEnabled.checked;
       document.querySelector("#events_toggle").hidden = !nativeEnabled.checked;
       eventSettings.hidden = !nativeEnabled.checked || !eventsEnabled.checked;
       cliLink.hidden = !cliAvailable;
@@ -177,13 +177,48 @@
       return value.split(",").map((item) => item.trim()).filter(Boolean);
     }
 
+    async function loadDomains() {
+      const domainStatus = document.querySelector("#domain_status");
+      domainStatus.textContent = "Loading domains…";
+      try {
+        const response = await fetch("api/domains", { cache: "no-store" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not load domains.");
+        const list = document.querySelector("#watch_domains");
+        list.replaceChildren();
+        const domains = [...new Set([...result.domains, ...selectedDomains])].sort();
+        for (const domain of domains) {
+          const label = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.value = domain;
+          input.checked = selectedDomains.has(domain);
+          input.addEventListener("change", () => {
+            if (input.checked) selectedDomains.add(domain);
+            else selectedDomains.delete(domain);
+          });
+          label.append(input, document.createTextNode(domain));
+          list.append(label);
+        }
+        domainsLoaded = true;
+        domainStatus.textContent = domains.length ? "" : "No entity domains found.";
+      } catch (error) {
+        domainStatus.textContent = `${error.message} Refresh to try again. Saved selections are preserved.`;
+      }
+    }
+
+    function showLegacyEntities() {
+      document.querySelector("#legacy_entities").hidden = !legacyEntities.length;
+      document.querySelector("#legacy_entity_list").textContent = legacyEntities.join(", ");
+    }
+
     async function loadSettings() {
       const response = await fetch("api/settings", { cache: "no-store" });
       const settings = await response.json();
       if (!response.ok) throw new Error(settings.error || "Could not load settings.");
       for (const id of ["desktop_enabled", "desktop_auth", "desktop_public_url", "desktop_username",
         "nous_oauth_client_id", "oidc_issuer", "oidc_client_id", "trusted_proxies",
-        "homeassistant_enabled", "ha_url", "watch_events", "watch_domains", "watch_entities",
+        "homeassistant_enabled", "watch_events",
         "cli_enabled"]) {
         const element = document.getElementById(id);
         const value = settings[id];
@@ -191,6 +226,9 @@
         else if (Array.isArray(value)) element.value = value.join(", ");
         else if (value !== undefined && value !== null) element.value = value;
       }
+      selectedDomains = new Set(settings.watch_domains);
+      legacyEntities = settings.watch_entities;
+      showLegacyEntities();
       cliAvailable = Boolean(settings.cli_enabled);
       document.querySelector("#desktop_password_hint").textContent = settings.has_desktop_password
         ? "A password is saved. Leave blank to keep it, or enter a new one."
@@ -199,14 +237,25 @@
         ? "A token is saved. Leave blank to keep it, or enter a new one."
         : "At least 24 characters.";
       updateVisibility();
+      if (nativeEnabled.checked && eventsEnabled.checked) await loadDomains();
+      document.querySelector("#save").disabled = false;
     }
 
     desktopEnabled.addEventListener("change", updateVisibility);
     auth.addEventListener("change", updateVisibility);
-    eventsEnabled.addEventListener("change", updateVisibility);
+    eventsEnabled.addEventListener("change", () => {
+      updateVisibility();
+      if (eventsEnabled.checked && !domainsLoaded) loadDomains();
+    });
     nativeEnabled.addEventListener("change", () => {
       if (!nativeEnabled.checked) eventsEnabled.checked = false;
       updateVisibility();
+      if (nativeEnabled.checked && eventsEnabled.checked && !domainsLoaded) loadDomains();
+    });
+    document.querySelector("#reload_domains").addEventListener("click", loadDomains);
+    document.querySelector("#clear_entities").addEventListener("click", () => {
+      legacyEntities = [];
+      showLegacyEntities();
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -226,10 +275,9 @@
         oidc_client_id: document.querySelector("#oidc_client_id").value.trim(),
         trusted_proxies: splitList(document.querySelector("#trusted_proxies").value),
         homeassistant_enabled: document.querySelector("#homeassistant_enabled").checked,
-        ha_url: document.querySelector("#ha_url").value.trim(),
         watch_events: eventsEnabled.checked,
-        watch_domains: splitList(document.querySelector("#watch_domains").value),
-        watch_entities: splitList(document.querySelector("#watch_entities").value),
+        watch_domains: [...selectedDomains],
+        watch_entities: legacyEntities,
         cli_enabled: cliEnabled.checked,
       };
       try {

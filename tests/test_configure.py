@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 import yaml
 from dotenv import dotenv_values
@@ -22,6 +24,11 @@ UI_SPEC.loader.exec_module(UI)
 
 
 class ConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        supervisor = patch.dict("os.environ", {"SUPERVISOR_TOKEN": "S" * 40})
+        supervisor.start()
+        self.addCleanup(supervisor.stop)
+
     def test_default_closes_ports_and_keeps_mcp_entry_disabled(self):
         config, env, _ = C.configure({}, {})
         self.assertFalse(config["webapp"]["enabled"])
@@ -39,12 +46,21 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(env["HA_MCP_TOKEN"], token)
         self.assertIn("another", config["mcp_servers"])
 
-    def test_native_homeassistant_tools_reuse_mcp_token_without_events(self):
+    def test_native_homeassistant_tools_use_supervisor_without_mcp_token(self):
         token = "token-" + "x" * 50
         config, env, _ = C.configure({"mcp_token": token}, {})
-        self.assertEqual(env["HASS_TOKEN"], token)
-        self.assertEqual(env["HASS_URL"], "http://homeassistant:8123")
+        self.assertEqual(env["HASS_TOKEN"], "S" * 40)
+        self.assertEqual(env["HASS_URL"], "http://127.0.0.1:8096")
         self.assertFalse(config["platforms"]["homeassistant"]["enabled"])
+        _, env, _ = C.configure({}, {})
+        self.assertEqual(env["HASS_TOKEN"], "S" * 40)
+        settings = C.default_ui_settings()
+        settings["homeassistant_enabled"] = False
+        _, env, _ = C.configure({}, {}, settings)
+        self.assertIsNone(env["HASS_TOKEN"])
+        self.assertIsNone(env["HASS_URL"])
+        with patch.dict("os.environ", {}, clear=True), self.assertRaisesRegex(C.ConfigurationError, "SUPERVISOR_TOKEN"):
+            C.configure({}, {})
 
     def test_native_homeassistant_events_need_a_filter(self):
         token = "token-" + "x" * 50
@@ -54,15 +70,17 @@ class ConfigurationTests(unittest.TestCase):
             C.configure({"mcp_token": token}, {}, settings)
 
         settings["watch_domains"] = ["binary_sensor"]
-        config, env, _ = C.configure({"mcp_token": token}, {}, settings)
-        self.assertEqual(env["HASS_TOKEN"], token)
+        config, env, _ = C.configure(
+            {"mcp_token": token}, {"platforms": {"homeassistant": {"extra": {"watch_all": True}}}}, settings)
+        self.assertEqual(env["HASS_TOKEN"], "S" * 40)
         self.assertTrue(config["platforms"]["homeassistant"]["enabled"])
         self.assertEqual(
             config["platforms"]["homeassistant"]["extra"]["watch_domains"],
             ["binary_sensor"],
         )
-        with self.assertRaisesRegex(C.ConfigurationError, "mcp_token is required"):
-            C.configure({}, {}, settings)
+        self.assertFalse(config["platforms"]["homeassistant"]["extra"]["watch_all"])
+        config, _, _ = C.configure({}, {}, settings)
+        self.assertTrue(config["platforms"]["homeassistant"]["enabled"])
 
     def test_ui_settings_validate_and_store_secrets_privately(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -82,6 +100,38 @@ class ConfigurationTests(unittest.TestCase):
                 "desktop_enabled": True,
                 "desktop_public_url": "http://ha.local:9120",
             }, C.default_ui_settings())
+
+    def test_old_native_url_is_migrated_without_losing_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            settings = C.default_ui_settings()
+            settings.update(ha_url="https://old.example", watch_events=True,
+                            watch_domains=["light"], watch_entities=["sensor.legacy"])
+            C.save_ui_settings(data, settings)
+            loaded = C.load_ui_settings(data, {})
+            self.assertNotIn("ha_url", loaded)
+            config, env, _ = C.configure({}, {"platforms": {"homeassistant": {"token": "old"}}}, loaded)
+            self.assertEqual(env["HASS_URL"], C.NATIVE_HA_URL)
+            self.assertNotIn("token", config["platforms"]["homeassistant"])
+            self.assertEqual(config["platforms"]["homeassistant"]["extra"]["watch_entities"], ["sensor.legacy"])
+
+    def test_domain_discovery_uses_supervisor_and_reports_errors(self):
+        body = json.dumps([
+            {"entity_id": "sensor.temperature"},
+            {"entity_id": "light.office"},
+            {"entity_id": "sensor.humidity"},
+        ]).encode()
+        with patch.object(UI, "urlopen", return_value=io.BytesIO(body)) as request:
+            self.assertEqual(UI.homeassistant_domains(), ["light", "sensor"])
+            sent = request.call_args.args[0]
+            self.assertEqual(sent.full_url, UI.SUPERVISOR_STATES_URL)
+            self.assertEqual(sent.get_header("Authorization"), "Bearer " + "S" * 40)
+        with patch.object(UI, "urlopen", return_value=io.BytesIO(b"{}")):
+            with self.assertRaisesRegex(C.ConfigurationError, "invalid state list"):
+                UI.homeassistant_domains()
+        with patch.object(UI, "urlopen", side_effect=UI.URLError("offline")):
+            with self.assertRaisesRegex(C.ConfigurationError, "Could not load"):
+                UI.homeassistant_domains()
 
     def test_config_ui_is_ingress_only_and_does_not_return_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,6 +177,15 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(settings["desktop_username"], "agent-user")
                 with urlopen(url.rsplit("/", 1)[0] + "/cli-enabled") as response:
                     self.assertEqual(response.status, 204)
+                with patch.object(UI, "homeassistant_domains", return_value=["light", "sensor"]):
+                    with urlopen(url.rsplit("/", 1)[0] + "/domains") as response:
+                        self.assertEqual(json.load(response), {"domains": ["light", "sensor"]})
+                with patch.object(UI, "homeassistant_domains", side_effect=C.ConfigurationError("Connection failed.")):
+                    with self.assertRaises(HTTPError) as response:
+                        urlopen(url.rsplit("/", 1)[0] + "/domains")
+                    self.assertEqual(response.exception.code, 502)
+                    self.assertEqual(json.load(response.exception)["error"], "Connection failed.")
+                    response.exception.close()
             finally:
                 UI.DATA, UI.REVERSE_PROXY_IP = old_data, old_proxy
                 server.shutdown()
@@ -218,6 +277,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertTrue(conf["ingress"])
         self.assertEqual(conf["ingress_port"], 8099)
         self.assertTrue(conf["panel_admin"])
+        self.assertTrue(conf["homeassistant_api"])
         self.assertNotIn("desktop_auth", conf["schema"])
         self.assertTrue(set(conf["options"]).issubset(conf["schema"]))
         C.configure(conf["options"], {})

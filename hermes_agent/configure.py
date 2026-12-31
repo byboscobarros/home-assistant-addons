@@ -20,7 +20,7 @@ MODEL_KEYS = {
     "custom": "HA_HERMES_CUSTOM_API_KEY",
 }
 UI_SETTINGS_FILE = "hermes-ui-settings.json"
-DEFAULT_HA_URL = "http://homeassistant:8123"
+NATIVE_HA_URL = "http://127.0.0.1:8096"
 
 
 class ConfigurationError(ValueError):
@@ -47,14 +47,7 @@ def require_secret(value, key, length=24):
     return value
 
 
-def default_ui_settings(options=None):
-    options = options or {}
-    mcp_url = opt(options, "mcp_url", "http://homeassistant:8123/api/mcp/assist")
-    try:
-        parsed = urlsplit(mcp_url)
-        ha_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.hostname else DEFAULT_HA_URL
-    except (TypeError, ValueError):
-        ha_url = DEFAULT_HA_URL
+def default_ui_settings():
     return {
         "cli_enabled": False,
         "desktop_enabled": False,
@@ -68,7 +61,6 @@ def default_ui_settings(options=None):
         "oidc_client_id": "",
         "trusted_proxies": [],
         "homeassistant_enabled": True,
-        "ha_url": ha_url,
         "watch_events": False,
         "watch_domains": [],
         "watch_entities": [],
@@ -81,12 +73,14 @@ def load_ui_settings(data, options):
         settings = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(settings, dict):
             raise ConfigurationError(f"{UI_SETTINGS_FILE} must be a JSON object.")
+        settings.pop("ha_url", None)
     else:
+        options = options or {}
         settings = {
             key: value for key, value in options.items()
-            if key in default_ui_settings(options)
+            if key in default_ui_settings()
         }
-    return {**default_ui_settings(options), **settings}
+    return {**default_ui_settings(), **settings}
 
 
 def normalize_ui_settings(payload, current):
@@ -103,7 +97,7 @@ def normalize_ui_settings(payload, current):
 
     string_keys = (
         "desktop_auth", "desktop_public_url", "desktop_username",
-        "nous_oauth_client_id", "oidc_issuer", "oidc_client_id", "ha_url",
+        "nous_oauth_client_id", "oidc_issuer", "oidc_client_id",
     )
     for key in string_keys:
         if key in payload:
@@ -134,7 +128,6 @@ def normalize_ui_settings(payload, current):
     if settings["desktop_auth"] not in ("basic", "token", "nous", "oidc"):
         raise ConfigurationError("Invalid desktop_auth.")
     settings["trusted_proxies"] = validate_proxies(settings["trusted_proxies"])
-    settings["ha_url"] = validate_url(settings["ha_url"], "ha_url", root=True)
 
     if settings["watch_events"]:
         domains = settings["watch_domains"]
@@ -222,7 +215,7 @@ def validate_proxies(values):
     return result
 
 
-def configure(options, config, ui_settings=None):
+def configure(options, config, ui_settings=None, supervisor_token=None):
     """Return modified YAML, env changes and safe status messages."""
     env = {}
     messages = []
@@ -242,17 +235,16 @@ def configure(options, config, ui_settings=None):
                     "Home Assistant MCP: inactive (enable it and provide a token).")
 
     native_ha = bool(opt(ui_settings, "homeassistant_enabled", True))
-    ha_url = validate_url(
-        opt(ui_settings, "ha_url", default_ui_settings(options)["ha_url"]),
-        "ha_url", root=True,
-    )
-    env["HASS_TOKEN"] = require_secret(mcp_token, "mcp_token", 16) if native_ha and mcp_token else None
-    env["HASS_URL"] = ha_url if native_ha and mcp_token else None
+    if supervisor_token is None:
+        supervisor_token = os.environ.get("SUPERVISOR_TOKEN")
+    if native_ha and not supervisor_token:
+        raise ConfigurationError("SUPERVISOR_TOKEN is required for the native Home Assistant integration.")
+    env["HASS_TOKEN"] = require_secret(supervisor_token, "SUPERVISOR_TOKEN", 16) if native_ha else None
+    env["HASS_URL"] = NATIVE_HA_URL if native_ha else None
     watch_events = bool(opt(ui_settings, "watch_events", False) and native_ha)
-    if watch_events and not mcp_token:
-        raise ConfigurationError("mcp_token is required to monitor Home Assistant events.")
     ha_platform = obj(obj(config, "platforms"), "homeassistant")
     ha_platform["enabled"] = watch_events
+    ha_platform.pop("token", None)
     if watch_events:
         domains = opt(ui_settings, "watch_domains", [])
         entities = opt(ui_settings, "watch_entities", [])
@@ -263,13 +255,12 @@ def configure(options, config, ui_settings=None):
         if any(not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z0-9_]+", item) for item in entities):
             raise ConfigurationError("Use valid entity IDs in watch_entities.")
         extra = obj(ha_platform, "extra")
-        extra["url"] = ha_url
+        extra["url"] = NATIVE_HA_URL
         extra["watch_domains"] = domains
         extra["watch_entities"] = entities
-    if native_ha and mcp_token:
+        extra["watch_all"] = False
+    if native_ha:
         messages.append("Hermes native Home Assistant tools: configured.")
-    elif native_ha:
-        messages.append("Hermes native Home Assistant tools: waiting for mcp_token.")
     else:
         messages.append("Hermes native Home Assistant tools: disabled.")
 
@@ -400,7 +391,7 @@ def main(data=DATA):
     ui_settings = load_ui_settings(data, options)
     if not ui_settings_path.exists():
         save_ui_settings(data, ui_settings)
-    config, env, messages = configure(options, config, ui_settings)
+    config, env, messages = configure(options, config, ui_settings, os.environ.get("SUPERVISOR_TOKEN"))
     apply_env(data / ".env", env)
     atomic_yaml(path, config)
     for message in messages:
