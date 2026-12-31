@@ -23,11 +23,14 @@ COPY configure.py /usr/local/lib/ha-hermes/configure.py
 COPY config_ui.py /usr/local/lib/ha-hermes/config_ui.py
 COPY config_ui.html /usr/local/lib/ha-hermes/config_ui.html
 COPY cli_launcher.py /usr/local/lib/ha-hermes/cli_launcher.py
+COPY prepare_native_ha.py /usr/local/lib/ha-hermes/prepare_native_ha.py
 COPY nginx.conf /etc/nginx/conf.d/hermes.conf
 COPY ttyd-LICENSE /usr/share/doc/hermes-addon/ttyd-LICENSE
 COPY entrypoint.sh /usr/local/bin/ha-hermes-entrypoint
+COPY main_launcher.sh /usr/local/bin/ha-hermes-main
 COPY s6-rc.d/ /etc/s6-overlay/s6-rc.d/
 RUN chmod 0755 /usr/local/bin/ha-hermes-entrypoint
+RUN chmod 0755 /usr/local/bin/ha-hermes-main
 RUN chmod 0755 /etc/s6-overlay/s6-rc.d/hermes-addon-config-ui/run
 RUN chmod 0755 /etc/s6-overlay/s6-rc.d/hermes-addon-cli/run
 RUN chmod 0755 /etc/s6-overlay/s6-rc.d/hermes-addon-proxy/run

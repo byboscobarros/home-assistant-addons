@@ -34,7 +34,7 @@ The terminal starts only the Hermes CLI, not a general shell. The CLI can still 
 
 ## Native Hermes Home Assistant integration
 
-The add-on configures Hermes' official [`homeassistant` catalog plugin](https://hermesagent.com/docs/user-guide/messaging/homeassistant) in addition to MCP. When enabled in **Open Web UI**, it automatically connects through the Supervisor's Home Assistant proxy using the Supervisor token; no Home Assistant URL or separate token is needed. Hermes installs the plugin on startup when needed and enables its native device tools, including entity lookup, state lookup, service discovery, and service calls.
+The add-on configures Hermes' official [`homeassistant` catalog plugin](https://hermesagent.com/docs/user-guide/messaging/homeassistant) in addition to MCP. When enabled in **Open Web UI**, it automatically connects through the Supervisor's Home Assistant proxy using the Supervisor token; no Home Assistant URL or separate token is needed. The add-on prepares the plugin before the gateway and CLI start. The first installation requires internet access. If preparation fails, check the add-on logs and restart after resolving the error. The plugin provides native device tools, including entity lookup, state lookup, service discovery, and service calls.
 
 **The Supervisor token grants administrator access to Home Assistant**, including capabilities beyond device control. The native tools are not limited to entities exposed to Assist through MCP. Disable the native integration if this access is not appropriate; the Supervisor token is available to the add-on while `homeassistant_api` is enabled. Protect the add-on and its backups as administrator credentials.
 

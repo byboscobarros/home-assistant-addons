@@ -21,6 +21,10 @@ sys.modules["configure"] = C
 UI_SPEC = importlib.util.spec_from_file_location("config_ui", ROOT / "hermes_agent/config_ui.py")
 UI = importlib.util.module_from_spec(UI_SPEC)
 UI_SPEC.loader.exec_module(UI)
+PREPARE_SPEC = importlib.util.spec_from_file_location(
+    "prepare_native_ha", ROOT / "hermes_agent/prepare_native_ha.py")
+PREPARE = importlib.util.module_from_spec(PREPARE_SPEC)
+PREPARE_SPEC.loader.exec_module(PREPARE)
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -61,6 +65,73 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIsNone(env["HASS_URL"])
         with patch.dict("os.environ", {}, clear=True), self.assertRaisesRegex(C.ConfigurationError, "SUPERVISOR_TOKEN"):
             C.configure({}, {})
+
+    def test_native_plugin_is_installed_before_launch_and_reused(self):
+        enabled = {"name": "homeassistant", "status": "enabled", "removed": None}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(PREPARE, "DATA", Path(tmp)), \
+             patch.object(PREPARE, "load_dotenv"), \
+             patch.dict("os.environ", {"HASS_TOKEN": "S" * 40}), \
+             patch.object(PREPARE, "plugin_status", side_effect=[None, enabled, enabled, enabled]), \
+             patch.object(PREPARE, "run_hermes") as run:
+            PREPARE.prepare_native_ha()
+            PREPARE.prepare_native_ha()
+            run.assert_called_once_with("plugins", "install", "homeassistant", "--enable", "--yes-deps")
+
+    def test_native_plugin_enablement_and_failures_are_explicit(self):
+        disabled = {"name": "homeassistant", "status": "disabled", "removed": None}
+        enabled = {**disabled, "status": "enabled"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(PREPARE, "DATA", Path(tmp)), \
+             patch.object(PREPARE, "load_dotenv"), \
+             patch.dict("os.environ", {"HASS_TOKEN": "S" * 40}), \
+             patch.object(PREPARE, "run_hermes") as run:
+            with patch.object(PREPARE, "plugin_status", side_effect=[disabled, enabled]):
+                PREPARE.prepare_native_ha()
+            run.assert_called_once_with("plugins", "enable", "homeassistant")
+            with patch.object(PREPARE, "plugin_status", side_effect=[None, None]):
+                with self.assertRaisesRegex(ValueError, "not enabled"):
+                    PREPARE.prepare_native_ha()
+            with patch.object(PREPARE, "plugin_status", return_value={**disabled, "removed": "revoked"}):
+                with self.assertRaisesRegex(ValueError, "removed"):
+                    PREPARE.prepare_native_ha()
+
+    def test_native_plugin_is_not_prepared_without_token(self):
+        with patch.object(PREPARE, "load_dotenv"), \
+             patch.dict("os.environ", {}, clear=True), \
+             patch.object(PREPARE, "plugin_status") as status:
+            PREPARE.prepare_native_ha()
+            status.assert_not_called()
+
+    def test_native_plugin_preparation_serializes_gateway_and_cli(self):
+        state = {"plugin": None}
+        enabled = {"name": "homeassistant", "status": "enabled", "removed": None}
+        errors = []
+        barrier = threading.Barrier(2)
+
+        def prepare():
+            try:
+                barrier.wait()
+                PREPARE.prepare_native_ha()
+            except Exception as exc:
+                errors.append(exc)
+
+        def install(*_args):
+            state["plugin"] = enabled
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(PREPARE, "DATA", Path(tmp)), \
+             patch.object(PREPARE, "load_dotenv"), \
+             patch.dict("os.environ", {"HASS_TOKEN": "S" * 40}), \
+             patch.object(PREPARE, "plugin_status", side_effect=lambda: state["plugin"]), \
+             patch.object(PREPARE, "run_hermes", side_effect=install) as run:
+            threads = [threading.Thread(target=prepare) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertFalse(errors)
+            run.assert_called_once_with("plugins", "install", "homeassistant", "--enable", "--yes-deps")
 
     def test_native_homeassistant_events_need_a_filter(self):
         token = "token-" + "x" * 50
