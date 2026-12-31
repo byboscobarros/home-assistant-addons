@@ -139,7 +139,7 @@
           <input id="cli_enabled" type="checkbox">
           <label for="cli_enabled">Enable Hermes CLI in the sidebar page</label>
         </div>
-        <p class="hint">The sidebar panel itself is managed by Home Assistant and remains visible. This switch gates new interactive terminal connections; only one browser session can connect at a time. The terminal runs only Hermes CLI, which can still use its configured agent tools.</p>
+        <p class="hint">Saving with CLI enabled opens the terminal automatically. Integration and Desktop changes still require an add-on restart. The sidebar panel remains visible, and only one terminal session can connect at a time.</p>
         <a id="open_cli" class="button-link" href="cli/" target="_blank" rel="noopener noreferrer" hidden>Open Hermes CLI</a>
       </section>
 
@@ -290,6 +290,10 @@
         if (!response.ok) throw new Error(result.error || "Could not save settings.");
         document.querySelector("#desktop_password").value = "";
         document.querySelector("#desktop_session_token").value = "";
+        if (payload.cli_enabled) {
+          window.location.assign("cli/");
+          return;
+        }
         status.textContent = "Saved. Restart to apply integration/Desktop changes; CLI access updates immediately.";
         await loadSettings();
       } catch (error) {

@@ -28,7 +28,7 @@ If you prefer to configure the provider in Desktop, leave all model options blan
 
 ## Hermes CLI in the sidebar
 
-The add-on's **Hermes Agent** sidebar panel is managed by Home Assistant, remains visible to administrators, and is administrator-only. In **Open Web UI**, enable **Hermes CLI** and save; an **Open Hermes CLI** link then opens Hermes' interactive `--tui` terminal in a new tab. Only one browser session can connect at a time. Disabling the option blocks new terminal connections; restart the add-on to stop an already running CLI process.
+The add-on's **Hermes Agent** sidebar panel is managed by Home Assistant, remains visible to administrators, and is administrator-only. In **Open Web UI**, enable **Hermes CLI** and save to open Hermes' interactive `--tui` terminal automatically. Use the browser's back button to return to settings. An **Open Hermes CLI** link is also available. Only one browser session can connect at a time. Disabling the option blocks new terminal connections; restart the add-on to stop an already running CLI process. Integration and Desktop changes still require an add-on restart.
 
 The terminal starts only the Hermes CLI, not a general shell. The CLI can still use Hermes' configured agent tools, including its terminal tool. Access is routed through Home Assistant ingress; the terminal service itself listens only on loopback and is not published as a host port.
 
