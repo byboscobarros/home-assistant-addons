@@ -33,12 +33,17 @@ def plugin_status():
 
 def prepare_native_ha():
     load_dotenv(DATA / ".env", override=False)
-    if not os.environ.get("HASS_TOKEN"):
-        return
-
     with (DATA / ".ha-hermes-plugin.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         plugin = plugin_status()
+        if not os.environ.get("HASS_TOKEN"):
+            if plugin and plugin.get("status") == "enabled":
+                print("[ha-hermes] Disabling the native Home Assistant plugin.", flush=True)
+                run_hermes("plugins", "disable", "homeassistant")
+                plugin = plugin_status()
+                if plugin and plugin.get("status") == "enabled":
+                    raise ValueError("The Home Assistant plugin is still enabled after disabling it.")
+            return
         if plugin is None:
             print("[ha-hermes] Installing the native Home Assistant plugin.", flush=True)
             run_hermes("plugins", "install", "homeassistant", "--enable", "--yes-deps")

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hermes CLI</title>
+  <style>
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; font: 14px system-ui, sans-serif; background: #151618; color: #fff; }
+    header { display: flex; align-items: center; gap: 16px; padding: 8px 12px; }
+    button { padding: 8px 12px; border: 0; border-radius: 6px; cursor: pointer; font: inherit; }
+    #status { color: #ffabab; }
+    iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <button id="reconfigure" type="button">Reconfigure Hermes</button>
+    <span id="status" role="status"></span>
+  </header>
+  <iframe src="cli/" title="Hermes CLI"></iframe>
+  <script>
+    document.querySelector("#reconfigure").addEventListener("click", async () => {
+      const button = document.querySelector("#reconfigure");
+      button.disabled = true;
+      try {
+        const response = await fetch("api/reconfigure", { method: "POST" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not open settings.");
+        window.location.assign("./");
+      } catch (error) {
+        document.querySelector("#status").textContent = error.message;
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

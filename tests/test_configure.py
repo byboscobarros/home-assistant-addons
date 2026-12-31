@@ -34,29 +34,32 @@ class ConfigurationTests(unittest.TestCase):
         supervisor.start()
         self.addCleanup(supervisor.stop)
 
-    def test_default_closes_ports_and_uses_supervisor_for_mcp(self):
+    def test_defaults_enable_native_tools_but_not_mcp(self):
         config, env, _ = C.configure({}, {})
         self.assertFalse(config["webapp"]["enabled"])
         self.assertFalse(config["gateway"]["api_server"]["enabled"])
-        self.assertTrue(config["mcp_servers"]["homeassistant"]["enabled"])
-        self.assertEqual(config["mcp_servers"]["homeassistant"]["url"], C.NATIVE_HA_URL + "/api/mcp/assist")
+        self.assertNotIn("homeassistant", config.get("mcp_servers", {}))
+        self.assertIn("homeassistant", config["platform_toolsets"]["cli"])
         self.assertEqual(env["API_SERVER_ENABLED"], "false")
-        self.assertEqual(env["HA_MCP_TOKEN"], "S" * 40)
+        self.assertIsNone(env["HA_MCP_TOKEN"])
 
     def test_mcp_fallback_only_uses_local_proxy(self):
-        config, env, _ = C.configure({"mcp_url": "http://homeassistant:8123/api/mcp"}, {})
+        config, env, _ = C.configure({"mcp_enabled": True, "mcp_url": "http://homeassistant:8123/api/mcp"}, {})
         self.assertEqual(config["mcp_servers"]["homeassistant"]["url"], C.NATIVE_HA_URL + "/api/mcp")
         self.assertEqual(env["HA_MCP_TOKEN"], "S" * 40)
-        config, env, messages = C.configure({"mcp_url": "https://example.com/api/mcp"}, {})
-        self.assertFalse(config["mcp_servers"]["homeassistant"]["enabled"])
+        config, env, messages = C.configure({"mcp_enabled": True, "mcp_url": "https://example.com/api/mcp"}, {})
+        self.assertNotIn("homeassistant", config.get("mcp_servers", {}))
         self.assertIsNone(env["HA_MCP_TOKEN"])
         self.assertIn("requires mcp_token", " ".join(messages))
         token = "T" * 40
-        config, env, _ = C.configure({"mcp_url": "https://example.com/api/mcp", "mcp_token": token}, {})
+        config, env, _ = C.configure({"mcp_enabled": True, "mcp_url": "https://example.com/api/mcp", "mcp_token": token}, {})
         self.assertEqual(config["mcp_servers"]["homeassistant"]["url"], "https://example.com/api/mcp")
         self.assertEqual(env["HA_MCP_TOKEN"], token)
-        config, env, _ = C.configure({"mcp_enabled": False}, {})
-        self.assertFalse(config["mcp_servers"]["homeassistant"]["enabled"])
+        config, env, _ = C.configure({"mcp_enabled": False}, {"mcp_servers": {
+            "homeassistant": {"enabled": True}, "other": {"url": "https://example.com"}
+        }})
+        self.assertNotIn("homeassistant", config["mcp_servers"])
+        self.assertIn("other", config["mcp_servers"])
         self.assertIsNone(env["HA_MCP_TOKEN"])
         with patch.dict("os.environ", {}, clear=True), self.assertRaisesRegex(C.ConfigurationError, "SUPERVISOR_TOKEN"):
             C.configure({}, {})
@@ -77,8 +80,12 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config["agent"]["disabled_toolsets"], ["other"])
         settings = C.default_ui_settings()
         settings["homeassistant_enabled"] = False
-        config, _, _ = C.configure({}, {"platform_toolsets": {"cli": ["custom"]}}, settings)
+        config, env, _ = C.configure({}, {"platform_toolsets": {"cli": ["custom", "homeassistant"]},
+                                          "platforms": {"homeassistant": {"enabled": True}, "other": {}}}, settings)
         self.assertEqual(config["platform_toolsets"]["cli"], ["custom"])
+        self.assertNotIn("homeassistant", config["platforms"])
+        self.assertIn("other", config["platforms"])
+        self.assertIsNone(env["HASS_TOKEN"])
         with self.assertRaisesRegex(C.ConfigurationError, "platform_toolsets.cli"):
             C.configure({}, {"platform_toolsets": {"cli": "not a list"}})
 
@@ -91,9 +98,128 @@ class ConfigurationTests(unittest.TestCase):
             C.main(data)
             self.assertFalse(pending.exists())
 
+    def test_legacy_supervisor_options_are_migrated_without_losing_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "options.json").write_text('{"reconfigure": false}')
+            (data / C.UI_SETTINGS_FILE).write_text(json.dumps({"cli_enabled": True, "homeassistant_enabled": True}))
+            (data / ".env").write_text(
+                f"HA_MCP_TOKEN={'M' * 32}\nAPI_SERVER_KEY={'A' * 32}\nOPENROUTER_API_KEY=provider-secret\n"
+            )
+            legacy = {
+                "mcp_enabled": True, "mcp_url": "https://ha.example/api/mcp",
+                "mcp_token": "!secret mcp", "api_enabled": True, "api_key": "!secret api",
+                "model_provider": "openrouter", "model_name": "example/model",
+                "model_api_key": "!secret provider", "reconfigure": False,
+            }
+            with patch.object(C, "supervisor_options", return_value=legacy), \
+                 patch.object(C, "cleanup_legacy_options") as cleanup:
+                C.main(data)
+                cleanup.assert_called_once()
+            saved = C.load_ui_settings(data, {})
+            self.assertTrue(saved["setup_complete"])
+            self.assertTrue(saved["mcp_enabled"])
+            self.assertEqual(saved["mcp_token"], "M" * 32)
+            self.assertEqual(saved["api_key"], "A" * 32)
+            self.assertEqual(saved["model_api_key"], "provider-secret")
+            self.assertEqual(saved["model_name"], "example/model")
+            config = yaml.safe_load((data / "config.yaml").read_text())
+            self.assertEqual(config["mcp_servers"]["homeassistant"]["url"], "https://ha.example/api/mcp")
+            self.assertTrue(config["gateway"]["api_server"]["enabled"])
+            with patch.object(C, "supervisor_options", side_effect=AssertionError("migration repeated")):
+                C.main(data)
+
+    def test_cleanup_removes_old_supervisor_options_without_changing_switch(self):
+        body = io.BytesIO(b'{"result":"ok"}')
+        with patch.object(C, "supervisor_options", return_value={"mcp_enabled": True, "reconfigure": True}), \
+             patch.object(C, "urlopen", return_value=body) as request:
+            C.cleanup_legacy_options()
+            sent = request.call_args.args[0]
+            self.assertEqual(sent.full_url, "http://supervisor/addons/self/options")
+            self.assertEqual(json.loads(sent.data), {"options": {"reconfigure": True}})
+            self.assertEqual(sent.get_header("Authorization"), "Bearer " + "S" * 40)
+
+    def test_migration_recovers_active_settings_when_old_supervisor_options_are_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / ".env").write_text(f"HA_MCP_TOKEN={'M' * 32}\nAPI_SERVER_KEY={'A' * 32}\n")
+            config = {
+                "mcp_servers": {"homeassistant": {"enabled": True, "url": "https://ha.example/api/mcp"}},
+                "gateway": {"api_server": {"enabled": True}},
+            }
+            with patch.object(C, "supervisor_options", return_value={"reconfigure": False}):
+                settings, unresolved = C.migrate_legacy_options(data, {}, config)
+            self.assertFalse(unresolved)
+            self.assertTrue(settings["mcp_enabled"])
+            self.assertEqual(settings["mcp_token"], "M" * 32)
+            self.assertTrue(settings["api_enabled"])
+            self.assertEqual(settings["api_key"], "A" * 32)
+
+    def test_unavailable_legacy_secret_requires_explicit_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "options.json").write_text("{}")
+            (data / C.UI_SETTINGS_FILE).write_text('{"cli_enabled":true}')
+            legacy = {"api_enabled": True, "api_key": "!secret old_api_key"}
+            with patch.object(C, "supervisor_options", return_value=legacy), \
+                 patch.object(C, "cleanup_legacy_options") as cleanup, \
+                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                C.main(data)
+                cleanup.assert_not_called()
+                self.assertIn("API disabled", stderr.getvalue())
+            settings = C.load_ui_settings(data, {})
+            self.assertFalse(settings["setup_complete"])
+            self.assertEqual(settings["migration_unresolved"], ["api_key"])
+            self.assertFalse(yaml.safe_load((data / "config.yaml").read_text())["gateway"]["api_server"]["enabled"])
+            with self.assertRaisesRegex(C.ConfigurationError, "Re-enter or clear"):
+                C.normalize_ui_settings({}, settings)
+            resolved = C.normalize_ui_settings({"api_enabled": False, "clear_api_key": True}, settings)
+            self.assertEqual(resolved["migration_unresolved"], [])
+            C.save_ui_settings(data, resolved)
+            with patch.object(C, "cleanup_legacy_options") as cleanup:
+                C.main(data)
+                cleanup.assert_called_once()
+
+    def test_cleanup_failure_is_reported_and_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "options.json").write_text("{}")
+            settings = C.default_ui_settings()
+            settings["legacy_cleanup_pending"] = True
+            C.save_ui_settings(data, settings)
+            with patch.object(C, "cleanup_legacy_options", side_effect=C.ConfigurationError("unavailable")), \
+                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                C.main(data)
+                self.assertIn("Will retry", stderr.getvalue())
+            self.assertTrue(C.load_ui_settings(data, {})["legacy_cleanup_pending"])
+            with patch.object(C, "cleanup_legacy_options") as cleanup:
+                C.main(data)
+                cleanup.assert_called_once()
+            self.assertFalse(C.load_ui_settings(data, {})["legacy_cleanup_pending"])
+
+    def test_ui_validates_moved_options_and_preserves_or_clears_secrets(self):
+        current = C.default_ui_settings()
+        current.update(mcp_enabled=True, mcp_token="M" * 32, api_key="A" * 32,
+                       model_provider="openrouter", model_name="model", model_api_key="secret")
+        settings = C.normalize_ui_settings({"mcp_token": "", "api_key": ""}, current)
+        self.assertEqual(settings["mcp_token"], "M" * 32)
+        self.assertEqual(settings["api_key"], "A" * 32)
+        settings = C.normalize_ui_settings({"clear_mcp_token": True, "clear_api_key": True}, current)
+        self.assertEqual(settings["mcp_token"], "")
+        self.assertEqual(settings["api_key"], "")
+        settings = C.normalize_ui_settings({"model_provider": "gemini", "model_name": "other"}, current)
+        self.assertEqual(settings["model_api_key"], "")
+        with self.assertRaisesRegex(C.ConfigurationError, "custom MCP URL"):
+            C.normalize_ui_settings({"mcp_url": "https://other.example/mcp", "clear_mcp_token": True}, current)
+        settings = C.normalize_ui_settings({"mcp_enabled": False, "mcp_url": "invalid"}, current)
+        config, _, _ = C.configure({}, {"mcp_servers": {"homeassistant": {}}}, settings)
+        self.assertNotIn("homeassistant", config["mcp_servers"])
+        with self.assertRaisesRegex(C.ConfigurationError, "api_key"):
+            C.normalize_ui_settings({"api_enabled": True, "clear_api_key": True}, current)
+
     def test_mcp_uses_env_reference_not_secret(self):
         token = "token-" + "x" * 50
-        config, env, _ = C.configure({"mcp_token": token}, {"mcp_servers": {"another": {"url": "https://example.com/mcp"}}})
+        config, env, _ = C.configure({"mcp_enabled": True, "mcp_token": token}, {"mcp_servers": {"another": {"url": "https://example.com/mcp"}}})
         self.assertTrue(config["mcp_servers"]["homeassistant"]["enabled"])
         self.assertEqual(config["mcp_servers"]["homeassistant"]["headers"]["Authorization"], "Bearer ${env:HA_MCP_TOKEN}")
         self.assertNotIn(token, yaml.safe_dump(config))
@@ -146,12 +272,17 @@ class ConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "removed"):
                     PREPARE.prepare_native_ha()
 
-    def test_native_plugin_is_not_prepared_without_token(self):
-        with patch.object(PREPARE, "load_dotenv"), \
+    def test_native_plugin_is_disabled_without_token(self):
+        enabled = {"name": "homeassistant", "status": "enabled", "removed": None}
+        disabled = {**enabled, "status": "disabled"}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(PREPARE, "DATA", Path(tmp)), \
+             patch.object(PREPARE, "load_dotenv"), \
              patch.dict("os.environ", {}, clear=True), \
-             patch.object(PREPARE, "plugin_status") as status:
+             patch.object(PREPARE, "plugin_status", side_effect=[enabled, disabled]), \
+             patch.object(PREPARE, "run_hermes") as run:
             PREPARE.prepare_native_ha()
-            status.assert_not_called()
+            run.assert_called_once_with("plugins", "disable", "homeassistant")
 
     def test_native_plugin_preparation_serializes_gateway_and_cli(self):
         state = {"plugin": None}
@@ -254,6 +385,15 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(C.ConfigurationError, "Could not load"):
                 UI.homeassistant_domains()
 
+    def test_supervisor_options_are_authenticated_and_errors_are_explicit(self):
+        body = io.BytesIO(b'{"result":"ok","data":{"options":{"reconfigure":true}}}')
+        with patch.object(C, "urlopen", return_value=body) as request:
+            self.assertEqual(C.supervisor_options(), {"reconfigure": True})
+            self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer " + "S" * 40)
+        with patch.object(C, "urlopen", side_effect=C.URLError("offline")):
+            with self.assertRaisesRegex(C.ConfigurationError, "Supervisor"):
+                C.supervisor_options()
+
     def test_gateway_must_publish_ready_before_cli_opens(self):
         socket = types.ModuleType("gateway.control_socket")
         gateway = types.ModuleType("gateway")
@@ -262,6 +402,46 @@ class ConfigurationTests(unittest.TestCase):
                                      ({"state": "draining"}, False), ({"state": "ready"}, True)):
                 with self.subTest(result=result), patch.object(socket, "identify_gateway", return_value=result, create=True):
                     self.assertEqual(UI.gateway_ready(), expected)
+
+    def test_setup_redirect_and_reconfigure_from_app_or_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(UI, "DATA", Path(tmp)):
+            server = UI.ConfigServer(("127.0.0.1", 0), UI.ConfigHandler)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}/"
+            switch = {"reconfigure": False}
+
+            def post(path, payload=None):
+                body = json.dumps(payload).encode() if payload is not None else b""
+                with urlopen(Request(base + path, data=body, method="POST")) as response:
+                    return json.load(response)
+
+            def page(path=""):
+                with urlopen(base + path) as response:
+                    return response.read().decode()
+
+            try:
+                with patch.object(UI, "supervisor_options", side_effect=lambda: dict(switch)):
+                    self.assertIn("Hermes Agent settings", page())
+                    self.assertFalse(post("api/settings", {})["restart_required"])
+                    self.assertIn('<iframe src="cli/"', page())
+                    self.assertIn('<iframe src="cli/"', page("terminal"))
+                    post("api/reconfigure")
+                    self.assertIn("Hermes Agent settings", page("terminal"))
+                    self.assertTrue(post("api/settings", {"mcp_enabled": True})["restart_required"])
+                    self.assertIn("Hermes Agent settings", page())
+                    (Path(tmp) / C.RESTART_PENDING_FILE).unlink()
+                    self.assertIn('<iframe src="cli/"', page())
+                    switch["reconfigure"] = True
+                    self.assertIn("Hermes Agent settings", page("terminal"))
+                    post("api/settings", {})
+                    self.assertIn('<iframe src="cli/"', page())
+                    switch["reconfigure"] = False
+                    self.assertIn("Hermes Agent settings", page())
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
 
     def test_config_ui_is_ingress_only_and_does_not_return_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -285,7 +465,7 @@ class ConfigurationTests(unittest.TestCase):
                     settings = json.load(response)
                 self.assertNotIn("desktop_password", settings)
                 self.assertFalse(settings["has_desktop_password"])
-                self.assertFalse(settings["cli_enabled"])
+                self.assertFalse(settings["setup_complete"])
                 with self.assertRaises(HTTPError) as response:
                     urlopen(url.rsplit("/", 1)[0] + "/cli-enabled")
                 self.assertEqual(response.exception.code, 403)
@@ -296,7 +476,8 @@ class ConfigurationTests(unittest.TestCase):
                     "desktop_public_url": "http://ha.local:9120",
                     "desktop_username": "agent-user",
                     "desktop_password": "P" * 20,
-                    "cli_enabled": True,
+                    "mcp_enabled": True,
+                    "mcp_token": "T" * 32,
                 }).encode(), headers={"Content-Type": "application/json"}, method="POST")
                 with urlopen(request) as response:
                     self.assertEqual(json.load(response)["restart_required"], True)
@@ -304,7 +485,10 @@ class ConfigurationTests(unittest.TestCase):
                     settings = json.load(response)
                 self.assertTrue(settings["has_desktop_password"])
                 self.assertNotIn("desktop_password", settings)
+                self.assertNotIn("mcp_token", settings)
+                self.assertTrue(settings["has_mcp_token"])
                 self.assertEqual(settings["desktop_username"], "agent-user")
+                (data / C.RESTART_PENDING_FILE).unlink()
                 with urlopen(url.rsplit("/", 1)[0] + "/cli-enabled") as response:
                     self.assertEqual(response.status, 204)
                 with patch.object(UI, "homeassistant_domains", return_value=["light", "sensor"]):
@@ -343,9 +527,9 @@ class ConfigurationTests(unittest.TestCase):
                     return json.load(response)
 
             try:
-                self.assertFalse(post("settings", {"cli_enabled": True})["restart_required"])
+                self.assertFalse(post("settings", {})["restart_required"])
                 self.assertTrue(post("settings", {"homeassistant_enabled": False})["restart_required"])
-                self.assertTrue(post("settings", {"cli_enabled": False})["restart_required"])
+                self.assertTrue(post("settings", {})["restart_required"])
                 replacement = UI.ConfigServer(("127.0.0.1", 0), UI.ConfigHandler)
                 self.assertEqual(replacement.boot_id, server.boot_id)
                 replacement.server_close()
@@ -435,7 +619,7 @@ class ConfigurationTests(unittest.TestCase):
             (data / "config.yaml").write_text("terminal:\n  backend: local\nmcp_servers:\n  other:\n    url: https://other.example/mcp\n")
             (data / ".env").write_text("UNRELATED=preserve\n")
             options = {"desktop_enabled": True, "desktop_public_url": "http://ha.local:9120",
-                       "desktop_password": "X" * 20, "mcp_token": "T" * 30}
+                       "desktop_password": "X" * 20, "mcp_enabled": True, "mcp_token": "T" * 30}
             (data / "options.json").write_text(json.dumps(options))
             C.main(data)
             config = yaml.safe_load((data / "config.yaml").read_text())
@@ -447,7 +631,7 @@ class ConfigurationTests(unittest.TestCase):
             C.main(data)
             env = dotenv_values(data / ".env")
             self.assertEqual(env["UNRELATED"], "preserve")
-            self.assertEqual(env["HA_MCP_TOKEN"], "S" * 40)
+            self.assertEqual(env["HA_MCP_TOKEN"], "T" * 30)
             self.assertEqual(env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"], "X" * 20)
             self.assertTrue(yaml.safe_load((data / "config.yaml").read_text())["webapp"]["enabled"])
             self.assertEqual((data / ".env").stat().st_mode & 0o777, 0o600)

@@ -22,6 +22,7 @@ RUN set -eu; \
 COPY configure.py /usr/local/lib/ha-hermes/configure.py
 COPY config_ui.py /usr/local/lib/ha-hermes/config_ui.py
 COPY config_ui.html /usr/local/lib/ha-hermes/config_ui.html
+COPY terminal.html /usr/local/lib/ha-hermes/terminal.html
 COPY cli_launcher.py /usr/local/lib/ha-hermes/cli_launcher.py
 COPY prepare_native_ha.py /usr/local/lib/ha-hermes/prepare_native_ha.py
 COPY nginx.conf /etc/nginx/conf.d/hermes.conf

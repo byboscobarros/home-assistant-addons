@@ -1,24 +1,7 @@
 configuration:
-  mcp_enabled:
-    name: Enable MCP
-    description: Make Home Assistant's native tools available to Hermes.
-  mcp_url:
-    name: MCP URL
-  mcp_token:
-    name: Home Assistant token
-    description: Long-lived access token for a dedicated user.
-  api_enabled:
-    name: Enable OpenAI API
-  api_key:
-    name: API access key
-  model_provider:
-    name: Model provider
-  model_name:
-    name: Model ID
-  model_base_url:
-    name: Provider base URL
-  model_api_key:
-    name: Provider key
+  reconfigure:
+    name: Reconfigure Hermes
+    description: Change this switch and save, then open the app to configure it again. Change it in either direction each time.
 network:
   9120/tcp: Hermes Desktop / Webapp
   8642/tcp: OpenAI-compatible API

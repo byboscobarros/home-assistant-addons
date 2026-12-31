@@ -33,7 +33,6 @@
     .notice { padding: 12px 14px; border-left: 4px solid var(--accent); border-radius: 5px; background: light-dark(#eaf5f2, #253833); }
     [hidden] { display: none !important; }
     button { min-height: 44px; padding: 9px 18px; border: 0; border-radius: 8px; background: var(--accent); color: light-dark(#fff, #10211d); font: inherit; font-weight: 700; cursor: pointer; }
-    .button-link { display: inline-block; min-height: 44px; margin-top: 12px; padding: 9px 18px; border-radius: 8px; background: var(--accent); color: light-dark(#fff, #10211d); font-weight: 700; text-decoration: none; }
     button:disabled { opacity: .6; cursor: wait; }
     #status { min-height: 1.5em; margin-left: 12px; color: var(--muted); }
     #status.error { color: #d32f2f; }
@@ -43,7 +42,8 @@
 <body>
   <main>
     <h1>Hermes Agent settings</h1>
-    <p>Configure optional integrations. Saving integration or Desktop changes restarts the add-on and ends active sessions.</p>
+    <p>Configure the app. Saving changes restarts the add-on when needed and ends active sessions.</p>
+    <p id="migration_warning" class="notice" role="alert" hidden></p>
 
     <form id="settings">
       <section class="card">
@@ -111,7 +111,7 @@
       </section>
 
       <section class="card">
-        <h2>Native Home Assistant integration</h2>
+        <h2>Home Assistant integration</h2>
         <div class="toggle">
           <input id="homeassistant_enabled" type="checkbox">
           <label for="homeassistant_enabled">Enable Hermes' native Home Assistant tools</label>
@@ -131,16 +131,72 @@
             <button id="clear_entities" type="button">Remove individual entity filters</button>
           </div>
         </div>
+        <div class="toggle">
+          <input id="mcp_enabled" type="checkbox">
+          <label for="mcp_enabled">Enable Home Assistant MCP</label>
+        </div>
+        <div id="mcp_settings" hidden>
+          <p class="hint">Requires the Home Assistant MCP Server integration. The default endpoint uses the administrator Supervisor token through the local proxy.</p>
+          <div class="field">
+            <label for="mcp_url">MCP URL</label>
+            <input id="mcp_url" type="text">
+          </div>
+          <div class="field">
+            <label for="mcp_token">MCP token (optional for the default URL)</label>
+            <input id="mcp_token" type="password" autocomplete="new-password">
+            <p id="mcp_token_hint" class="hint"></p>
+            <label><input id="clear_mcp_token" type="checkbox">Remove saved MCP token</label>
+          </div>
+        </div>
       </section>
 
       <section class="card">
-        <h2>Hermes CLI</h2>
-        <div class="toggle">
-          <input id="cli_enabled" type="checkbox">
-          <label for="cli_enabled">Enable Hermes CLI in the sidebar page</label>
+        <h2>Model provider</h2>
+        <p class="hint">Leave the provider blank to manage the model in Hermes instead.</p>
+        <div class="field">
+          <label for="model_provider">Provider</label>
+          <select id="model_provider">
+            <option value="">Managed by Hermes</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="gemini">Gemini</option>
+            <option value="openai-api">OpenAI-compatible</option>
+            <option value="custom">Custom</option>
+          </select>
         </div>
-        <p class="hint">Saving with CLI enabled opens the terminal automatically once the gateway is ready. The sidebar panel remains visible, and only one terminal session can connect at a time.</p>
-        <a id="open_cli" class="button-link" href="cli/" target="_blank" rel="noopener noreferrer" hidden>Open Hermes CLI</a>
+        <div id="model_settings" hidden>
+          <div class="field">
+            <label for="model_name">Model ID</label>
+            <input id="model_name">
+          </div>
+          <div class="field">
+            <label for="model_base_url">Provider base URL</label>
+            <input id="model_base_url" type="text" placeholder="https://example.com/v1">
+          </div>
+          <div class="field">
+            <label for="model_api_key">Provider key</label>
+            <input id="model_api_key" type="password" autocomplete="new-password">
+            <p id="model_api_key_hint" class="hint"></p>
+            <label id="clear_model_api_key_row" hidden><input id="clear_model_api_key" type="checkbox">Clear unavailable provider key</label>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>OpenAI-compatible API</h2>
+        <div class="toggle">
+          <input id="api_enabled" type="checkbox">
+          <label for="api_enabled">Enable the API</label>
+        </div>
+        <div id="api_settings" hidden>
+          <div class="field">
+            <label for="api_key">API access key</label>
+            <input id="api_key" type="password" autocomplete="new-password">
+            <p id="api_key_hint" class="hint"></p>
+            <label><input id="clear_api_key" type="checkbox">Remove saved API key</label>
+          </div>
+          <p class="hint">Set the host port under Network in Home Assistant and restrict access to a trusted network.</p>
+        </div>
       </section>
 
       <button id="save" type="submit" disabled>Save settings</button>
@@ -156,12 +212,13 @@
     const nativeEnabled = document.querySelector("#homeassistant_enabled");
     const eventsEnabled = document.querySelector("#watch_events");
     const eventSettings = document.querySelector("#event_settings");
-    const cliEnabled = document.querySelector("#cli_enabled");
-    const cliLink = document.querySelector("#open_cli");
-    let cliAvailable = false;
+    const mcpEnabled = document.querySelector("#mcp_enabled");
+    const apiEnabled = document.querySelector("#api_enabled");
+    const modelProvider = document.querySelector("#model_provider");
     let selectedDomains = new Set();
     let legacyEntities = [];
     let domainsLoaded = false;
+    let unresolvedCredentials = new Set();
 
     function updateVisibility() {
       desktopSettings.hidden = !desktopEnabled.checked;
@@ -170,7 +227,9 @@
       });
       document.querySelector("#events_toggle").hidden = !nativeEnabled.checked;
       eventSettings.hidden = !nativeEnabled.checked || !eventsEnabled.checked;
-      cliLink.hidden = !cliAvailable;
+      document.querySelector("#mcp_settings").hidden = !mcpEnabled.checked && !unresolvedCredentials.has("mcp_token");
+      document.querySelector("#api_settings").hidden = !apiEnabled.checked && !unresolvedCredentials.has("api_key");
+      document.querySelector("#model_settings").hidden = !modelProvider.value && !unresolvedCredentials.has("model_api_key");
     }
 
     function splitList(value) {
@@ -218,8 +277,8 @@
       if (!response.ok) throw new Error(settings.error || "Could not load settings.");
       for (const id of ["desktop_enabled", "desktop_auth", "desktop_public_url", "desktop_username",
         "nous_oauth_client_id", "oidc_issuer", "oidc_client_id", "trusted_proxies",
-        "homeassistant_enabled", "watch_events",
-        "cli_enabled"]) {
+        "homeassistant_enabled", "watch_events", "mcp_enabled", "mcp_url",
+        "api_enabled", "model_provider", "model_name", "model_base_url"]) {
         const element = document.getElementById(id);
         const value = settings[id];
         if (element.type === "checkbox") element.checked = Boolean(value);
@@ -229,13 +288,26 @@
       selectedDomains = new Set(settings.watch_domains);
       legacyEntities = settings.watch_entities;
       showLegacyEntities();
-      cliAvailable = Boolean(settings.cli_enabled);
       document.querySelector("#desktop_password_hint").textContent = settings.has_desktop_password
         ? "A password is saved. Leave blank to keep it, or enter a new one."
         : "At least 16 characters.";
       document.querySelector("#desktop_session_token_hint").textContent = settings.has_desktop_session_token
         ? "A token is saved. Leave blank to keep it, or enter a new one."
         : "At least 24 characters.";
+      for (const id of ["mcp_token", "api_key", "model_api_key"]) {
+        document.getElementById(`${id}_hint`).textContent = settings[`has_${id}`]
+          ? "A key is saved. Leave blank to keep it, or enter a new one."
+          : "No key is saved.";
+        document.getElementById(`clear_${id}`).checked = false;
+      }
+      const unresolved = settings.migration_unresolved;
+      unresolvedCredentials = new Set(unresolved);
+      const warning = document.querySelector("#migration_warning");
+      warning.hidden = unresolved.length === 0;
+      warning.textContent = unresolved.length
+        ? `Some credentials could not be migrated: ${unresolved.join(", ")}. Re-enter or clear each one before saving.`
+        : "";
+      document.querySelector("#clear_model_api_key_row").hidden = !unresolved.includes("model_api_key");
       updateVisibility();
       if (nativeEnabled.checked && eventsEnabled.checked) await loadDomains();
       document.querySelector("#save").disabled = false;
@@ -268,6 +340,9 @@
 
     desktopEnabled.addEventListener("change", updateVisibility);
     auth.addEventListener("change", updateVisibility);
+    mcpEnabled.addEventListener("change", updateVisibility);
+    apiEnabled.addEventListener("change", updateVisibility);
+    modelProvider.addEventListener("change", updateVisibility);
     eventsEnabled.addEventListener("change", () => {
       updateVisibility();
       if (eventsEnabled.checked && !domainsLoaded) loadDomains();
@@ -303,7 +378,18 @@
         watch_events: eventsEnabled.checked,
         watch_domains: [...selectedDomains],
         watch_entities: legacyEntities,
-        cli_enabled: cliEnabled.checked,
+        mcp_enabled: mcpEnabled.checked,
+        mcp_url: document.querySelector("#mcp_url").value.trim(),
+        mcp_token: document.querySelector("#mcp_token").value,
+        clear_mcp_token: document.querySelector("#clear_mcp_token").checked,
+        api_enabled: apiEnabled.checked,
+        api_key: document.querySelector("#api_key").value,
+        clear_api_key: document.querySelector("#clear_api_key").checked,
+        model_provider: modelProvider.value,
+        model_name: modelProvider.value ? document.querySelector("#model_name").value.trim() : "",
+        model_base_url: modelProvider.value ? document.querySelector("#model_base_url").value.trim() : "",
+        model_api_key: modelProvider.value ? document.querySelector("#model_api_key").value : "",
+        clear_model_api_key: document.querySelector("#clear_model_api_key").checked,
       };
       try {
         const response = await fetch("api/settings", {
@@ -315,6 +401,9 @@
         if (!response.ok) throw new Error(result.error || "Could not save settings.");
         document.querySelector("#desktop_password").value = "";
         document.querySelector("#desktop_session_token").value = "";
+        document.querySelector("#mcp_token").value = "";
+        document.querySelector("#api_key").value = "";
+        document.querySelector("#model_api_key").value = "";
         let previousBoot = null;
         if (result.restart_required) {
           status.textContent = "Restarting the add-on…";
@@ -323,16 +412,9 @@
           if (!restart.ok) throw new Error(restartResult.error || "Could not restart the add-on.");
           previousBoot = restartResult.boot_id;
         }
-        if (result.restart_required || payload.cli_enabled) {
-          status.textContent = "Waiting for the Hermes gateway…";
-          await waitForGateway(previousBoot);
-        }
-        if (payload.cli_enabled) {
-          window.location.assign("cli/");
-          return;
-        }
-        status.textContent = "Settings saved.";
-        await loadSettings();
+        status.textContent = "Waiting for the Hermes gateway…";
+        await waitForGateway(previousBoot);
+        window.location.assign("./");
       } catch (error) {
         status.className = "error";
         status.textContent = error.message;

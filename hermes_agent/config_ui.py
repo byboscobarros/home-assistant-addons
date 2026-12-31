@@ -17,10 +17,12 @@ from configure import (
     load_ui_settings,
     normalize_ui_settings,
     save_ui_settings,
+    supervisor_options,
 )
 
 DATA = Path("/opt/data")
 HTML = Path(__file__).with_name("config_ui.html")
+TERMINAL_HTML = Path(__file__).with_name("terminal.html")
 REVERSE_PROXY_IP = "127.0.0.1"
 PORT = 8098
 SUPERVISOR_STATES_URL = "http://supervisor/core/api/states"
@@ -98,24 +100,55 @@ class ConfigHandler(BaseHTTPRequestHandler):
         self._send(status, "application/json; charset=utf-8",
                    json.dumps(payload, separators=(",", ":")))
 
+    def _redirect(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _needs_setup(self):
+        switch = supervisor_options().get("reconfigure", False)
+        if not isinstance(switch, bool):
+            raise ConfigurationError("Invalid reconfigure switch from the Supervisor.")
+        with self.server.settings_lock:
+            settings = load_ui_settings(DATA, {})
+            if switch != settings["reconfigure_seen"]:
+                settings["reconfigure_seen"] = switch
+                settings["setup_complete"] = False
+                save_ui_settings(DATA, settings)
+            return not settings["setup_complete"] or (DATA / RESTART_PENDING_FILE).exists()
+
     def do_GET(self):
         if not self._allowed():
             self._send(403, "text/plain; charset=utf-8", "Forbidden")
             return
         path = urlsplit(self.path).path
-        if path in ("/", ""):
-            self._send(200, "text/html; charset=utf-8",
-                       HTML.read_text(encoding="utf-8"))
+        if path in ("/", "", "/terminal"):
+            try:
+                needs_setup = self._needs_setup()
+                if path == "/terminal" and needs_setup:
+                    self._redirect("./")
+                    return
+                if path != "/terminal" and not needs_setup:
+                    self._redirect("terminal")
+                    return
+            except (ConfigurationError, OSError, json.JSONDecodeError) as exc:
+                self._send(502, "text/plain; charset=utf-8", str(exc))
+                return
+            page = TERMINAL_HTML if path == "/terminal" else HTML
+            self._send(200, "text/html; charset=utf-8", page.read_text(encoding="utf-8"))
         elif path == "/api/settings":
             settings = load_ui_settings(DATA, {})
+            secrets = ("desktop_password", "desktop_session_token", "mcp_token", "api_key", "model_api_key")
             public = {key: value for key, value in settings.items()
-                      if key not in ("desktop_password", "desktop_session_token")}
-            public["has_desktop_password"] = bool(settings.get("desktop_password"))
-            public["has_desktop_session_token"] = bool(settings.get("desktop_session_token"))
+                      if key not in secrets}
+            for key in secrets:
+                public[f"has_{key}"] = bool(settings.get(key))
             self._json(200, public)
         elif path == "/api/cli-enabled":
             settings = load_ui_settings(DATA, {})
-            if settings.get("cli_enabled") is True:
+            if settings["setup_complete"] and not (DATA / RESTART_PENDING_FILE).exists():
                 self._send(204, "text/plain; charset=utf-8", b"")
             else:
                 self._send(403, "text/plain; charset=utf-8", "CLI access is disabled.")
@@ -141,6 +174,19 @@ class ConfigHandler(BaseHTTPRequestHandler):
             self._send(403, "text/plain; charset=utf-8", "Forbidden")
             return
         path = urlsplit(self.path).path
+        if path == "/api/reconfigure":
+            try:
+                with self.server.settings_lock:
+                    if self.server.restart_in_progress():
+                        raise ConfigurationError("The add-on is restarting.")
+                    settings = load_ui_settings(DATA, {})
+                    settings["setup_complete"] = False
+                    save_ui_settings(DATA, settings)
+            except (ConfigurationError, OSError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True})
+            return
         if path == "/api/restart":
             with self.server.settings_lock:
                 if not (DATA / RESTART_PENDING_FILE).exists() or self.server.restart_in_progress():
@@ -171,8 +217,10 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 current = load_ui_settings(DATA, {})
                 settings = normalize_ui_settings(payload, current)
                 pending = DATA / RESTART_PENDING_FILE
-                if any(settings[key] != current[key] for key in settings if key != "cli_enabled"):
+                if any(settings[key] != current[key] for key in settings
+                       if key not in ("setup_complete", "reconfigure_seen", "legacy_cleanup_pending")):
                     pending.touch(mode=0o600, exist_ok=True)
+                settings["setup_complete"] = True
                 save_ui_settings(DATA, settings)
                 restart_required = pending.exists()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError) as exc:

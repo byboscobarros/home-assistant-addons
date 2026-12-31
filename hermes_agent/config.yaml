@@ -1,6 +1,6 @@
 name: Hermes Agent
 description: Hermes Agent with Home Assistant MCP, native integration, optional sidebar CLI, and remote access.
-version: "1.0.7"
+version: "1.0.8"
 slug: hermes_agent
 arch:
   - amd64
@@ -26,16 +26,6 @@ ports_description:
   9120/tcp: Hermes Desktop / Webapp (HTTP and WebSocket)
   8642/tcp: OpenAI-compatible API (HTTP)
 options:
-  mcp_enabled: true
-  mcp_url: "http://homeassistant:8123/api/mcp/assist"
-  api_enabled: false
+  reconfigure: false
 schema:
-  mcp_enabled: bool
-  mcp_url: url
-  mcp_token: password?
-  api_enabled: bool
-  api_key: password?
-  model_provider: list(openrouter|anthropic|gemini|openai-api|custom)?
-  model_name: str?
-  model_base_url: url?
-  model_api_key: password?
+  reconfigure: bool
