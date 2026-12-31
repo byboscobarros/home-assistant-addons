@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -11,6 +13,7 @@ from urllib.parse import urlsplit
 
 from configure import (
     ConfigurationError,
+    RESTART_PENDING_FILE,
     load_ui_settings,
     normalize_ui_settings,
     save_ui_settings,
@@ -21,6 +24,33 @@ HTML = Path(__file__).with_name("config_ui.html")
 REVERSE_PROXY_IP = "127.0.0.1"
 PORT = 8098
 SUPERVISOR_STATES_URL = "http://supervisor/core/api/states"
+SUPERVISOR_RESTART_URL = "http://supervisor/addons/self/restart"
+
+
+def gateway_ready():
+    from gateway.control_socket import identify_gateway
+    gateway = identify_gateway(DATA, timeout=1)
+    return gateway is not None and gateway.get("state") == "ready"
+
+
+def restart_addon(server):
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        error = "Supervisor token is unavailable."
+    else:
+        request = Request(SUPERVISOR_RESTART_URL, data=b"{}", method="POST", headers={
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        })
+        try:
+            with urlopen(request, timeout=30):
+                return
+        except HTTPError as exc:
+            error = f"Supervisor rejected the restart (HTTP {exc.code})."
+        except (URLError, TimeoutError, OSError):
+            error = "Could not request an add-on restart from the Supervisor."
+    with server.settings_lock:
+        server.restart_error = error
+        server.restarting = False
 
 
 def homeassistant_domains():
@@ -94,6 +124,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self._json(200, {"domains": homeassistant_domains()})
             except ConfigurationError as exc:
                 self._json(502, {"error": str(exc)})
+        elif path == "/api/status":
+            with self.server.settings_lock:
+                self.server.restart_in_progress()
+                error = self.server.restart_error
+            self._json(200, {
+                "boot_id": self.server.boot_id,
+                "gateway_ready": gateway_ready(),
+                "restart_error": error,
+            })
         else:
             self._send(404, "text/plain; charset=utf-8", "Not found")
 
@@ -101,7 +140,22 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if not self._allowed():
             self._send(403, "text/plain; charset=utf-8", "Forbidden")
             return
-        if urlsplit(self.path).path != "/api/settings":
+        path = urlsplit(self.path).path
+        if path == "/api/restart":
+            with self.server.settings_lock:
+                if not (DATA / RESTART_PENDING_FILE).exists() or self.server.restart_in_progress():
+                    self._json(409, {"error": "No restart is pending or a restart is already in progress."})
+                    return
+                self.server.restarting = True
+                self.server.restart_started = time.monotonic()
+                self.server.restart_error = None
+            try:
+                self._json(202, {"boot_id": self.server.boot_id})
+                self.wfile.flush()
+            finally:
+                threading.Thread(target=restart_addon, args=(self.server,), daemon=True).start()
+            return
+        if path != "/api/settings":
             self._send(404, "text/plain; charset=utf-8", "Not found")
             return
         try:
@@ -111,13 +165,20 @@ class ConfigHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ConfigurationError("Settings must be a JSON object.")
-            current = load_ui_settings(DATA, {})
-            settings = normalize_ui_settings(payload, current)
-            save_ui_settings(DATA, settings)
+            with self.server.settings_lock:
+                if self.server.restart_in_progress():
+                    raise ConfigurationError("The add-on is restarting.")
+                current = load_ui_settings(DATA, {})
+                settings = normalize_ui_settings(payload, current)
+                pending = DATA / RESTART_PENDING_FILE
+                if any(settings[key] != current[key] for key in settings if key != "cli_enabled"):
+                    pending.touch(mode=0o600, exist_ok=True)
+                save_ui_settings(DATA, settings)
+                restart_required = pending.exists()
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        self._json(200, {"ok": True, "restart_required": True})
+        self._json(200, {"ok": True, "restart_required": restart_required})
 
     def log_message(self, _format, *_args):
         return
@@ -126,6 +187,21 @@ class ConfigHandler(BaseHTTPRequestHandler):
 class ConfigServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # PID 1 survives UI service restarts but changes when the container restarts.
+        self.boot_id = Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19]
+        self.settings_lock = threading.Lock()
+        self.restarting = False
+        self.restart_started = 0
+        self.restart_error = None
+
+    def restart_in_progress(self):
+        if self.restarting and time.monotonic() - self.restart_started >= 120:
+            self.restarting = False
+            self.restart_error = "The Supervisor did not restart the add-on. Save again to retry."
+        return self.restarting
 
 
 if __name__ == "__main__":

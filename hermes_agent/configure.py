@@ -1,4 +1,5 @@
 """Bridge Supervisor options into Hermes' persistent configuration."""
+import ast
 import ipaddress
 import json
 import os
@@ -20,7 +21,9 @@ MODEL_KEYS = {
     "custom": "HA_HERMES_CUSTOM_API_KEY",
 }
 UI_SETTINGS_FILE = "hermes-ui-settings.json"
+RESTART_PENDING_FILE = ".ha-hermes-restart-pending"
 NATIVE_HA_URL = "http://127.0.0.1:8096"
+DEFAULT_MCP_URL = "http://homeassistant:8123/api/mcp/assist"
 
 
 class ConfigurationError(ValueError):
@@ -215,15 +218,57 @@ def validate_proxies(values):
     return result
 
 
+def enable_native_cli_toolset(config):
+    platforms = obj(config, "platform_toolsets")
+    selected = platforms.get("cli")
+    if selected is None:
+        selected = ["hermes-cli"]
+    elif isinstance(selected, str):
+        try:
+            selected = ast.literal_eval(selected)
+        except (ValueError, SyntaxError):
+            raise ConfigurationError("platform_toolsets.cli must be a list.")
+    if not isinstance(selected, list):
+        raise ConfigurationError("platform_toolsets.cli must be a list.")
+    if "homeassistant" not in selected:
+        platforms["cli"] = [*selected, "homeassistant"]
+
+    agent = obj(config, "agent")
+    disabled = agent.get("disabled_toolsets")
+    if isinstance(disabled, str):
+        if disabled.strip().startswith("["):
+            try:
+                disabled = ast.literal_eval(disabled)
+            except (ValueError, SyntaxError):
+                raise ConfigurationError("agent.disabled_toolsets must be a list or toolset name.")
+        else:
+            disabled = [disabled]
+    if disabled is not None:
+        if not isinstance(disabled, list):
+            raise ConfigurationError("agent.disabled_toolsets must be a list or toolset name.")
+        agent["disabled_toolsets"] = [
+            item for item in disabled if item not in ("homeassistant", "hermes-homeassistant")
+        ]
+
+
 def configure(options, config, ui_settings=None, supervisor_token=None):
     """Return modified YAML, env changes and safe status messages."""
     env = {}
     messages = []
     ui_settings = ui_settings or options
     # This single entry is owned by the add-on; other MCP servers survive.
-    mcp_url = validate_url(opt(options, "mcp_url", "http://homeassistant:8123/api/mcp/assist"), "mcp_url")
+    mcp_url = validate_url(opt(options, "mcp_url", DEFAULT_MCP_URL), "mcp_url")
     mcp_token = opt(options, "mcp_token")
-    enabled = bool(opt(options, "mcp_enabled", True) and mcp_token)
+    if supervisor_token is None:
+        supervisor_token = os.environ.get("SUPERVISOR_TOKEN")
+    enabled = bool(opt(options, "mcp_enabled", True))
+    if enabled and not mcp_token:
+        if mcp_url not in (DEFAULT_MCP_URL, "http://homeassistant:8123/api/mcp"):
+            enabled = False
+            messages.append("Home Assistant MCP: inactive; a custom mcp_url requires mcp_token.")
+        else:
+            mcp_url = NATIVE_HA_URL + urlsplit(mcp_url).path
+            mcp_token = require_secret(supervisor_token, "SUPERVISOR_TOKEN", 16)
     entry = {
         "url": mcp_url, "enabled": enabled,
         "headers": {"Authorization": "Bearer ${env:HA_MCP_TOKEN}"},
@@ -231,12 +276,12 @@ def configure(options, config, ui_settings=None, supervisor_token=None):
     }
     obj(config, "mcp_servers")["homeassistant"] = entry
     env["HA_MCP_TOKEN"] = require_secret(mcp_token, "mcp_token", 16) if enabled else None
-    messages.append("Home Assistant MCP: configured." if enabled else
-                    "Home Assistant MCP: inactive (enable it and provide a token).")
+    if enabled:
+        messages.append("Home Assistant MCP: configured.")
+    elif not messages:
+        messages.append("Home Assistant MCP: disabled.")
 
     native_ha = bool(opt(ui_settings, "homeassistant_enabled", True))
-    if supervisor_token is None:
-        supervisor_token = os.environ.get("SUPERVISOR_TOKEN")
     if native_ha and not supervisor_token:
         raise ConfigurationError("SUPERVISOR_TOKEN is required for the native Home Assistant integration.")
     env["HASS_TOKEN"] = require_secret(supervisor_token, "SUPERVISOR_TOKEN", 16) if native_ha else None
@@ -260,6 +305,7 @@ def configure(options, config, ui_settings=None, supervisor_token=None):
         extra["watch_entities"] = entities
         extra["watch_all"] = False
     if native_ha:
+        enable_native_cli_toolset(config)
         messages.append("Hermes native Home Assistant tools: configured.")
     else:
         messages.append("Hermes native Home Assistant tools: disabled.")
@@ -394,6 +440,7 @@ def main(data=DATA):
     config, env, messages = configure(options, config, ui_settings, os.environ.get("SUPERVISOR_TOKEN"))
     apply_env(data / ".env", env)
     atomic_yaml(path, config)
+    (data / RESTART_PENDING_FILE).unlink(missing_ok=True)
     for message in messages:
         print("[ha-hermes]", message, flush=True)
 

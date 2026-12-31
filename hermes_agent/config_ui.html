@@ -43,7 +43,7 @@
 <body>
   <main>
     <h1>Hermes Agent settings</h1>
-    <p>Configure optional integrations. Save changes, then restart the add-on to apply them.</p>
+    <p>Configure optional integrations. Saving integration or Desktop changes restarts the add-on and ends active sessions.</p>
 
     <form id="settings">
       <section class="card">
@@ -139,7 +139,7 @@
           <input id="cli_enabled" type="checkbox">
           <label for="cli_enabled">Enable Hermes CLI in the sidebar page</label>
         </div>
-        <p class="hint">Saving with CLI enabled opens the terminal automatically. Integration and Desktop changes still require an add-on restart. The sidebar panel remains visible, and only one terminal session can connect at a time.</p>
+        <p class="hint">Saving with CLI enabled opens the terminal automatically once the gateway is ready. The sidebar panel remains visible, and only one terminal session can connect at a time.</p>
         <a id="open_cli" class="button-link" href="cli/" target="_blank" rel="noopener noreferrer" hidden>Open Hermes CLI</a>
       </section>
 
@@ -241,6 +241,31 @@
       document.querySelector("#save").disabled = false;
     }
 
+    async function waitForGateway(previousBoot) {
+      const deadline = Date.now() + 180000;
+      let lastError = "";
+      while (Date.now() < deadline) {
+        let result;
+        try {
+          const response = await fetch("api/status", {
+            cache: "no-store", signal: AbortSignal.timeout(3000),
+          });
+          if (!response.ok) throw new Error(`Status request failed (HTTP ${response.status}).`);
+          result = await response.json();
+        } catch (error) {
+          lastError = error.message;
+        }
+        if (result) {
+          if (result.restart_error && result.boot_id === previousBoot) {
+            throw new Error(result.restart_error);
+          }
+          if ((!previousBoot || result.boot_id !== previousBoot) && result.gateway_ready) return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      throw new Error(`Settings were saved, but the gateway did not become ready. ${lastError}`.trim());
+    }
+
     desktopEnabled.addEventListener("change", updateVisibility);
     auth.addEventListener("change", updateVisibility);
     eventsEnabled.addEventListener("change", () => {
@@ -290,11 +315,23 @@
         if (!response.ok) throw new Error(result.error || "Could not save settings.");
         document.querySelector("#desktop_password").value = "";
         document.querySelector("#desktop_session_token").value = "";
+        let previousBoot = null;
+        if (result.restart_required) {
+          status.textContent = "Restarting the add-on…";
+          const restart = await fetch("api/restart", { method: "POST" });
+          const restartResult = await restart.json();
+          if (!restart.ok) throw new Error(restartResult.error || "Could not restart the add-on.");
+          previousBoot = restartResult.boot_id;
+        }
+        if (result.restart_required || payload.cli_enabled) {
+          status.textContent = "Waiting for the Hermes gateway…";
+          await waitForGateway(previousBoot);
+        }
         if (payload.cli_enabled) {
           window.location.assign("cli/");
           return;
         }
-        status.textContent = "Saved. Restart to apply integration/Desktop changes; CLI access updates immediately.";
+        status.textContent = "Settings saved.";
         await loadSettings();
       } catch (error) {
         status.className = "error";
