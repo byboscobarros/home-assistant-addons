@@ -48,11 +48,11 @@ Open the add-on's **Open Web UI** page and enable Hermes Desktop. Authentication
 - Username: `hermes`
 - Password: long, unique password, at least 16 characters
 
-In the **Network** section, set the host port to 9120/tcp (disabled by default). If you choose a different port, use the actual public port in the URL. Save in Open Web UI; integration and Desktop changes restart the add-on automatically.
+In the add-on's **Configuration > Network** section, enable **Show disabled ports** and set the host port for 9120/tcp to 9120 (disabled by default). Save the network settings. If you choose a different port, use the actual host port in the Desktop public URL and client. A URL without the Desktop port normally points to a different service unless a reverse proxy is configured. Save in Open Web UI; integration and Desktop changes restart the add-on automatically.
 
 In an up-to-date Hermes Desktop client, open Settings > Machines > Add machine / Remote machine, enter the URL, and authenticate.
 
-**HTTP without TLS does not protect credentials in transit.** Use this mode only on an isolated network or trusted VPN. Do not forward the router port. Using HTTPS internally is also recommended.
+**HTTP without TLS does not protect passwords or session tokens in transit.** Publishing a port can expose it on all host interfaces, not just the LAN. Use this mode only on an isolated network or trusted VPN. Do not forward the router port. Using HTTPS internally is also recommended.
 
 Token mode: generate a strong secret (for example, `openssl rand -hex 32`) and enter it in the Session token field. On Linux, launch Desktop with:
 ```sh

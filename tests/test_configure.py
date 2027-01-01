@@ -33,6 +33,9 @@ class ConfigurationTests(unittest.TestCase):
         supervisor = patch.dict("os.environ", {"SUPERVISOR_TOKEN": "S" * 40})
         supervisor.start()
         self.addCleanup(supervisor.stop)
+        options = patch.object(UI, "supervisor_options", return_value={"reconfigure": False})
+        options.start()
+        self.addCleanup(options.stop)
 
     def test_defaults_enable_native_tools_but_not_mcp(self):
         config, env, _ = C.configure({}, {})
@@ -438,6 +441,40 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertIn('<iframe src="cli/"', page())
                     switch["reconfigure"] = False
                     self.assertIn("Hermes Agent settings", page())
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+    def test_saving_setup_acknowledges_switch_changed_while_page_was_open(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(UI, "DATA", Path(tmp)):
+            server = UI.ConfigServer(("127.0.0.1", 0), UI.ConfigHandler)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}/"
+            switch = {"reconfigure": False}
+            try:
+                with patch.object(UI, "supervisor_options", side_effect=lambda: dict(switch)):
+                    with urlopen(base) as response:
+                        self.assertIn(b"Hermes Agent settings", response.read())
+                    request = Request(base + "api/settings", data=b"{}", method="POST")
+                    with patch.object(UI, "supervisor_options", side_effect=C.ConfigurationError("Supervisor unavailable")):
+                        with self.assertRaises(HTTPError) as response:
+                            urlopen(request)
+                        self.assertEqual(json.load(response.exception)["error"], "Supervisor unavailable")
+                        response.exception.close()
+                    self.assertFalse(C.load_ui_settings(Path(tmp), {})["setup_complete"])
+                    switch["reconfigure"] = True
+                    with urlopen(request) as response:
+                        self.assertFalse(json.load(response)["restart_required"])
+                    with urlopen(base) as response:
+                        self.assertIn(b'<iframe src="cli/"', response.read())
+                    saved = C.load_ui_settings(Path(tmp), {})
+                    self.assertTrue(saved["setup_complete"])
+                    self.assertTrue(saved["reconfigure_seen"])
+                    switch["reconfigure"] = False
+                    with urlopen(base) as response:
+                        self.assertIn(b"Hermes Agent settings", response.read())
             finally:
                 server.shutdown()
                 thread.join()

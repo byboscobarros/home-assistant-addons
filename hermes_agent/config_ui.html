@@ -55,8 +55,8 @@
         <div id="desktop_settings" hidden>
           <div class="field">
             <label for="desktop_public_url">Desktop public URL</label>
-            <input id="desktop_public_url" type="url" placeholder="https://hermes.example.com">
-            <p class="hint">Use the address the Desktop client will open, without a path prefix.</p>
+            <input id="desktop_public_url" type="url" placeholder="http://homeassistant.local:9120">
+            <p class="hint">For direct LAN access, publish 9120/tcp under Network in Home Assistant and include the mapped port, for example http://homeassistant.local:9120. A reverse proxy may use a different URL and port.</p>
           </div>
           <div class="field">
             <label for="desktop_auth">Authentication method</label>
@@ -106,7 +106,7 @@
             <input id="trusted_proxies" placeholder="192.168.1.10, 192.168.1.0/24">
             <p class="hint">Comma-separated IPs/CIDRs. Do not trust the entire LAN or use /0.</p>
           </div>
-          <div class="notice">Basic authentication is only appropriate on an isolated LAN or trusted VPN. Use HTTPS for remote access.</div>
+          <div class="notice">Publishing a port can expose it beyond your local network. HTTP sends passwords and tokens without encryption; use it only on an isolated LAN or trusted VPN. Use HTTPS for remote access.</div>
         </div>
       </section>
 

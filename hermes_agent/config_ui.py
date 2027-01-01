@@ -80,6 +80,13 @@ def homeassistant_domains():
     return sorted(domains)
 
 
+def reconfigure_switch():
+    switch = supervisor_options().get("reconfigure", False)
+    if not isinstance(switch, bool):
+        raise ConfigurationError("Invalid reconfigure switch from the Supervisor.")
+    return switch
+
+
 class ConfigHandler(BaseHTTPRequestHandler):
     server_version = "HermesConfig/1.0"
 
@@ -108,10 +115,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _needs_setup(self):
-        switch = supervisor_options().get("reconfigure", False)
-        if not isinstance(switch, bool):
-            raise ConfigurationError("Invalid reconfigure switch from the Supervisor.")
         with self.server.settings_lock:
+            switch = reconfigure_switch()
             settings = load_ui_settings(DATA, {})
             if switch != settings["reconfigure_seen"]:
                 settings["reconfigure_seen"] = switch
@@ -216,6 +221,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     raise ConfigurationError("The add-on is restarting.")
                 current = load_ui_settings(DATA, {})
                 settings = normalize_ui_settings(payload, current)
+                settings["reconfigure_seen"] = reconfigure_switch()
                 pending = DATA / RESTART_PENDING_FILE
                 if any(settings[key] != current[key] for key in settings
                        if key not in ("setup_complete", "reconfigure_seen", "legacy_cleanup_pending")):
