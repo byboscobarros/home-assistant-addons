@@ -6,18 +6,34 @@
   <title>Hermes CLI</title>
   <style>
     body { margin: 0; height: 100dvh; display: flex; flex-direction: column; font: 14px system-ui, sans-serif; background: #151618; color: #fff; }
-    header { display: flex; align-items: center; gap: 16px; padding: 8px 12px; }
-    button { padding: 8px 12px; border: 0; border-radius: 6px; cursor: pointer; font: inherit; }
-    #status { color: #ffabab; }
+    header { display: flex; align-items: center; gap: 12px; padding: 8px 12px; }
+    button { border: 0; border-radius: 6px; cursor: pointer; font: inherit; }
+    button:focus-visible { outline: 2px solid #7bd5bf; outline-offset: 2px; }
+    .tab { padding: 8px 16px; background: #303438; color: #fff; box-shadow: inset 0 -2px #7bd5bf; }
+    #reconfigure { display: grid; place-items: center; padding: 8px; background: transparent; color: #fff; }
+    #reconfigure:hover { background: #303438; }
+    #reconfigure:disabled { opacity: .6; cursor: wait; }
+    #status { flex: 1; color: #ffabab; }
+    [role="tabpanel"] { display: flex; flex: 1; min-height: 0; }
     iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
   </style>
 </head>
 <body>
   <header>
-    <button id="reconfigure" type="button">Reconfigure Hermes</button>
+    <div role="tablist" aria-label="Hermes views">
+      <button id="cli-tab" class="tab" type="button" role="tab" aria-selected="true" aria-controls="cli-panel">CLI</button>
+    </div>
     <span id="status" role="status"></span>
+    <button id="reconfigure" type="button" aria-label="Reconfigure Hermes" title="Reconfigure Hermes">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06-1.42 2.46-.09-.03a1.65 1.65 0 0 0-1.74.63l-.04.06h-2.85l-.02-.08a1.65 1.65 0 0 0-3.26 0l-.02.08H7.5l-.04-.06a1.65 1.65 0 0 0-1.74-.63l-.09.03-1.42-2.46.06-.06A1.65 1.65 0 0 0 3.4 14.1l-.08-.02v-2.85l.08-.02a1.65 1.65 0 0 0 .87-2.72l-.06-.06 1.42-2.46.09.03a1.65 1.65 0 0 0 1.74-.63l.04-.06h2.85l.02.08a1.65 1.65 0 0 0 3.26 0l.02-.08h2.85l.04.06a1.65 1.65 0 0 0 1.74.63l.09-.03 1.42 2.46-.06.06a1.65 1.65 0 0 0 .87 2.72l.08.02v2.85l-.08.02a1.65 1.65 0 0 0-1.08.9Z"/>
+      </svg>
+    </button>
   </header>
-  <iframe src="cli/" title="Hermes CLI"></iframe>
+  <div id="cli-panel" role="tabpanel" aria-labelledby="cli-tab">
+    <iframe src="cli/" title="Hermes CLI"></iframe>
+  </div>
   <script>
     document.querySelector("#reconfigure").addEventListener("click", async () => {
       const button = document.querySelector("#reconfigure");

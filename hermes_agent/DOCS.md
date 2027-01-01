@@ -9,7 +9,7 @@ Unofficial community add-on. Packages the official `nousresearch/hermes-agent:v1
 3. Save. The add-on restarts if needed, waits for the gateway, and opens the CLI. Later visits go directly to the CLI.
 4. Configure a model in the setup page or in Hermes itself. Test with a request such as "List the entities available in Home Assistant".
 
-To change settings later, select **Reconfigure Hermes** above the CLI. Alternatively, change the **Reconfigure Hermes** switch on the Home Assistant Configuration tab, save, and open the app. Change the switch in either direction each time; Home Assistant does not support a custom button or automatic redirect on that tab.
+To change settings later, select the settings gear above the CLI. Alternatively, change the **Reconfigure Hermes** switch on the Home Assistant Configuration tab, save, and open the app. Change the switch in either direction each time; Home Assistant does not support a custom button or automatic redirect on that tab.
 
 ## Home Assistant MCP
 
@@ -99,7 +99,7 @@ MCP grants the agent the permissions associated with the token. The /api/mcp/ass
 - MCP 401: check the token and permissions; 404: confirm the URL and that MCP Server is enabled. Use the main URL in versions without /assist.
 - Desktop cannot connect: check desktop_enabled, the public URL, port mapping, client version, logs, authentication, and certificate/proxy.
 - Webapp 403: check the public URL and trusted_proxies; do not disable origin validation.
-- Configuration page unavailable: open the app and select **Reconfigure Hermes**, or change the reconfiguration switch in Home Assistant and reopen the app.
+- Configuration page unavailable: open the app and select the settings gear, or change the reconfiguration switch in Home Assistant and reopen the app.
 - Hermes CLI unavailable: complete setup and reload the page; the add-on logs show terminal service startup errors.
 - Native Home Assistant tools or domains missing: ensure the native integration is enabled in **Open Web UI**, and check the add-on logs for Supervisor, plugin installation, or connection errors.
 - No model: configure the provider/model and credentials through Desktop or the add-on options.
